@@ -1,17 +1,28 @@
 // Loads a built single-file game (v1.0 fixture or the new index.html) in jsdom with seeded
 // Math.random, reduced motion, and a manual timer queue that records every delay.
 import { JSDOM } from 'jsdom';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { mulberry32 } from '../../src/domain/random.js';
+import { bundleHtml } from '../../scripts/bundle.mjs';
 
 export const LEGACY_FILE = new URL('../fixtures/legacy-index.html', import.meta.url);
-export const BUILD_FILE = new URL('../../index.html', import.meta.url);
+
+/** Builds src/ now (so tests never run a stale index.html) and returns the file's URL. */
+export async function buildFromSource() {
+  const f = join(mkdtempSync(join(tmpdir(), 'cardschool-')), 'index.html');
+  writeFileSync(f, await bundleHtml());
+  return pathToFileURL(f);
+}
 
 /**
  * @param {URL} file
- * @param {{seed: number, storage?: Record<string, any>}} opts
+ * @param {{seed: number, storage?: Record<string, any>, motion?: boolean}} opts
+ *   motion: true = animations on (prefers-reduced-motion off), so animation-length pauses are compared too
  */
-export function openPage(file, { seed, storage = {} }) {
+export function openPage(file, { seed, storage = {}, motion = false }) {
   const html = readFileSync(file, 'utf8');
   const q = [], delays = [], errors = [];
   const dom = new JSDOM(html, {
@@ -21,7 +32,9 @@ export function openPage(file, { seed, storage = {} }) {
       w.setTimeout = (fn, ms) => { q.push(fn); if (ms) delays.push(ms); return q.length; };
       w.clearTimeout = () => {};
       w.setInterval = () => 0;
-      w.matchMedia = () => ({ matches: true, addListener() {}, removeListener() {} });
+      w.matchMedia = () => ({ matches: !motion, addListener() {}, removeListener() {} });
+      // jsdom has no Web Animations; a stub lets the animation code run (and report its durations)
+      w.Element.prototype.animate = function () { return { onfinish: null, cancel() {}, finished: Promise.resolve() }; };
       w.scrollTo = () => {};
       for (const [k, v] of Object.entries(storage)) w.localStorage.setItem(k, JSON.stringify(v));
       w.addEventListener('error', (e) => errors.push(e.message));

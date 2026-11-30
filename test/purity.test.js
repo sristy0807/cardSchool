@@ -6,7 +6,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const FORBIDDEN = ['Math.random', 'Date.now', 'new Date', 'structuredClone', 'window', 'document', 'localStorage', 'sessionStorage',
-  'setTimeout', 'setInterval', 'requestAnimationFrame', 'matchMedia', 'navigator', 'fetch', 'AudioContext', 'console'];
+  'setTimeout', 'setInterval', 'requestAnimationFrame', 'matchMedia', 'navigator', 'fetch', 'AudioContext', 'console',
+  'globalThis', 'self', 'global', 'process'];
 
 const files = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : p.endsWith('.js') ? [p] : []; });
 // strip comments and string/template literals so words in text don't count
@@ -20,6 +21,7 @@ for (const layer of ['src/domain', 'src/application']) {
         const re = new RegExp(`(^|[^.\\w$])${g.replace('.', '\\.')}(?![\\w$])`);
         assert.ok(!re.test(c), `${f} uses ${g}`);
       }
+      assert.ok(!/Math\s*\[/.test(c), `${f} uses Math[...]`);
     }
   });
 }

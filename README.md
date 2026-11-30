@@ -52,12 +52,13 @@ The build bundles everything into **one self-contained `index.html`** (HTML, CSS
 ```
 npm install
 npm run build        # src/ → index.html (commit both)
-npm test             # rules, sessions, saves, and parity with v1.0
+npm test             # everything (~2 min): rules, sessions, saves, parity + end-to-end vs v1.0
+npm run test:fast    # quick dev loop: rules, sessions, purity
 npm run check:deps   # layer boundaries
 npm run ci           # all of the above + "is index.html up to date?"
 ```
 
-`test/parity.test.js` plays 120 seeded games in both the frozen v1.0 build (`test/fixtures/legacy-index.html`) and the new code. It checks that every trick, message, score and star is identical. `test/content.test.js` does the same for every lesson and 1,400 quiz questions.
+`test/e2e.test.js` builds `src/` fresh, opens it next to v1.0 in jsdom, and clicks through every mode (animations on and off). At each step it compares the screen, the saved progress and every timer delay. `test/parity.test.js` plays 120 seeded games in both the frozen v1.0 build (`test/fixtures/legacy-index.html`) and the new code. It checks that every trick, message, score and star is identical. `test/content.test.js` does the same for every lesson and 1,400 quiz questions.
 
 ## Run locally
 

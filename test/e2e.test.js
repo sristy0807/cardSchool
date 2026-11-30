@@ -4,7 +4,9 @@
 // explanations, summaries, timing, illegal plays and resume.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openPage, LEGACY_FILE, BUILD_FILE } from './helpers/page.js';
+import { openPage, LEGACY_FILE, buildFromSource } from './helpers/page.js';
+
+const BUILD_FILE = await buildFromSource(); // always test the current src/, not a stale index.html
 
 const PRO = { 'cardschool.v1': { unlocked: 10, stars: { 3: 2 }, skill: 'pro', audio: { music: false, sfx: false } } };
 
@@ -22,8 +24,8 @@ function nextClick(page) {
 }
 
 /** Play a whole table level; returns the trace of what was on screen at each step. */
-async function playLevel(file, levelId, seed) {
-  const page = openPage(file, { seed, storage: PRO });
+async function playLevel(file, levelId, seed, motion = false) {
+  const page = openPage(file, { seed, storage: PRO, motion });
   const trace = [];
   const log = (label) => trace.push({ label, html: page.snapshot(), progress: page.progress() });
   await page.settle();
@@ -66,6 +68,11 @@ for (const [name, id] of [['practice hand', 6], ['Call Bridge', 8], ['29', 10]])
   test(`built game matches v1.0 click for click: ${name} (8 seeds)`, async () => {
     for (let seed = 1; seed <= 8; seed++) {
       compare(await playLevel(LEGACY_FILE, id, seed), await playLevel(BUILD_FILE, id, seed), `${name} seed ${seed}`);
+    }
+  });
+  test(`with animations on, pauses match v1.0: ${name} (3 seeds)`, async () => {
+    for (let seed = 11; seed <= 13; seed++) {
+      compare(await playLevel(LEGACY_FILE, id, seed, true), await playLevel(BUILD_FILE, id, seed, true), `${name} motion seed ${seed}`);
     }
   });
 }
