@@ -24,6 +24,8 @@ export const effectiveTrump = (s) => (s.mode === '29' ? (s.trumpRevealed ? s.tru
 export const isTeamGame = (s) => s.mode === '29';
 export const handsEmpty = (s) => s.hands.every((h) => h.length === 0);
 export const isFinalRound = (s) => s.round >= s.maxRounds;
+/** Is this seat on your side? (you are seat 0; in 29 North, seat 2, is your partner) */
+export const onYourSide = (s, seat) => seat === 0 || (s.mode === '29' && seat === 2);
 
 /** @param {Mode} mode */
 export function newGame(mode, { dealer }) {
@@ -99,7 +101,8 @@ export function dealOutcome(s) {
 
 // ---------- reducer ----------
 
-const clone = (s) => structuredClone(s);
+// State is plain JSON data, so a JSON round-trip is a full deep copy (and works in every browser).
+const clone = (s) => JSON.parse(JSON.stringify(s));
 const need = (ok, code, detail) => { if (!ok) throw new RuleError(code, detail); };
 
 /**

@@ -10,7 +10,6 @@ import { topbar, bindCommon } from './common.js';
 import { lessonHTML } from './quiz.js';
 
 const SPADE = '♠︎';
-const mine = (s, w) => w === 0 || (s.mode === '29' && w === 2);
 const seatEl = (ui) => (p) => ui.el.querySelector(p === 0 ? '.youbar .seat' : '.board .s' + p);
 
 /** Screen-only state of the table (not part of the game). */
@@ -31,12 +30,11 @@ export function createTablePresenter(ui) {
     },
     effect(name, d = {}) {
       if (!onTable()) return 0;
-      const s = ui.session.view().state;
       switch (name) {
         case 'deal': ui.sfx.deal(d.perSeat * 4); return dealAnim(ui.el, seatEl(ui), d.perSeat);
         case 'trickWon': {
-          ui.sfx.trick(mine(s, d.winner));
-          if (mine(s, d.winner)) { const el = ui.el.querySelector('.slot.win'); burst(el, null, 18); floatText(el, d.winner === 0 ? '+1 trick' : 'Team +1', cssv('--good')); }
+          ui.sfx.trick(d.mine);
+          if (d.mine) { const el = ui.el.querySelector('.slot.win'); burst(el, null, 18); floatText(el, d.winner === 0 ? '+1 trick' : 'Team +1', cssv('--good')); }
           return 0;
         }
         case 'collect': ui.sfx.collect(); return collectAnim(ui.el, seatEl(ui), d.winner);
@@ -79,8 +77,7 @@ export function renderTable(ui) {
   const v = session.view(), g = v.state, tv = ui.tv, cur = ui.cur, app = ui.el;
   { const rm = app.querySelector('.modal.lesson'); tv.rulesScroll = rm ? rm.scrollTop : 0; }
   const { myTurn, legal: L } = v;
-  const turnOf = (p) => (g.phase === 'play' && g.turn === p && g.trick.length < 4) ||
-    (g.phase === 'bid' && (g.mode === 'cb' ? g.bidTurn === p : g.auction.turn === p && !g.auction.passed[p]));
+  const turnOf = (p) => v.turnSeat === p;
   const sub = (p) => (g.mode === 'cb' ? `Call ${g.bids[p] ?? '–'} · Won ${g.tricksWon[p]}`
     : g.mode === '29' && g.phase === 'bid' ? (g.auction.passed[p] ? 'passed' : g.auction.holder === p ? `bid ${g.auction.high}` : '&nbsp;')
     : `Tricks ${g.tricksWon[p]}`);
@@ -105,12 +102,12 @@ export function renderTable(ui) {
     actions = `${v.bidOptions.map((b) => `<button class="btn" data-b29="${b}">Bid ${b}</button>`).join('')}<button class="btn" data-b29="pass">Pass</button>
       <div class="hint">${a.holder !== null ? `Highest bid: ${a.high} by ${SEATN[a.holder]}. ` : ''}${mx >= nx ? `Your 4 cards look good for up to about <b>${mx}</b>.` : 'Your 4 cards look weak — passing is sensible.'} Strong hands have the J or 9 with other cards of the same suit.</div>`;
   }
-  if (g.mode === '29' && g.phase === 'trump' && g.bidder === 0 && !g.trump) {
+  if (v.humanKind === 'trump') {
     actions = `${SUITS.map((s) => `<button class="btn" data-tr="${s}"><span class="${isRed(s) ? 'redt' : ''}">${SYM[s]}</span> ${SNAME[s]}</button>`).join('')}<div class="hint">Suggested: ${SYM[v.hints.bestSuit]} — your strongest suit among these 4 cards.</div>`;
   }
   if (v.canReveal) actions = `<button class="primary" id="reveal">Reveal trump</button><div class="hint">You have no ${SNAME[g.trick[0].c.s]}. Reveal trump (then you must play one if you have it), or just discard any card.</div>`;
 
-  const trick = g.trick.map((t, i) => `<div class="slot slot${t.p} ${g.won === t.p ? 'win' + (mine(g, t.p) ? ' mine' : '') : ''} ${i === 0 ? 'lead' : ''}">${cardHTML(t.c)}</div>`).join('');
+  const trick = g.trick.map((t, i) => `<div class="slot slot${t.p} ${g.won === t.p ? 'win' + (v.mySide[t.p] ? ' mine' : '') : ''} ${i === 0 ? 'lead' : ''}">${cardHTML(t.c)}</div>`).join('');
   const hand = g.hands[0].map((c, i) => cardHTML(c, { attr: `data-c="${i}"`, cls: (myTurn ? (L.some((x) => sameCard(x, c)) ? 'ok' : 'no') : '') + (tv.shakeIdx === i ? ' shake' : '') })).join('');
   const msg = v.notes.msg || (myTurn ? (g.trick.length ? 'Your turn — play a glowing card.' : 'Your lead — play any card.') : '&nbsp;');
   const summary = g.phase === 'summary'

@@ -1,0 +1,97 @@
+// End-to-end parity of the built game: v1.0 and the new index.html are opened in jsdom with the
+// same seed and driven through real DOM clicks. At every step the screen HTML, the saved
+// progress and every timer delay must match. This covers UI wiring, buttons, messages,
+// explanations, summaries, timing, illegal plays and resume.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openPage, LEGACY_FILE, BUILD_FILE } from './helpers/page.js';
+
+const PRO = { 'cardschool.v1': { unlocked: 10, stars: { 3: 2 }, skill: 'pro', audio: { music: false, sfx: false } } };
+
+/** Choose the next click from what is on screen (the same for both versions). */
+function nextClick(page) {
+  if (page.$('#again')) return null; // level finished
+  if (page.$('#nr')) return '#nr';
+  if (page.$('[data-bid]')) return '.actions .primary[data-bid]';
+  if (page.$('[data-b29]')) return /look good/.test(page.$('.actions .hint').textContent) ? '[data-b29]' : '[data-b29="pass"]';
+  if (page.$('[data-tr]')) return '[data-tr]';
+  if (page.$('#reveal')) return '#reveal';
+  const ok = page.doc.querySelectorAll('.hand .card.ok');
+  if (ok.length) return ok[ok.length - 1];
+  throw new Error('stuck: nothing to click');
+}
+
+/** Play a whole table level; returns the trace of what was on screen at each step. */
+async function playLevel(file, levelId, seed) {
+  const page = openPage(file, { seed, storage: PRO });
+  const trace = [];
+  const log = (label) => trace.push({ label, html: page.snapshot(), progress: page.progress() });
+  await page.settle();
+  log('home');
+  if (page.$(`[data-q="${levelId}"]`)) await page.click(`[data-q="${levelId}"]`); // quick play from home
+  else { await page.click('#levels'); await page.click(`[data-lvl="${levelId}"]`); log('lesson'); await page.click('#start'); }
+  let triedIllegal = false, resumed = false;
+  for (let step = 0; step < 400; step++) {
+    log('step ' + step);
+    const bad = page.$('.hand .card.no');
+    if (!triedIllegal && bad) { triedIllegal = true; await page.click(bad); log('illegal'); }
+    if (!resumed && page.$('.hand .card.ok') && step > 3) { // leave the table and come back
+      resumed = true;
+      await page.click('[data-act=home]'); await page.click('[data-act=menu]'); log('home with resume');
+      await page.click('#resume'); log('resumed');
+    }
+    const c = nextClick(page);
+    if (!c) break;
+    await page.click(c);
+  }
+  log('end');
+  return { trace, delays: page.delays, errors: page.errors };
+}
+
+function compare(a, b, what) {
+  assert.deepEqual(b.errors, [], `${what}: new build errors`);
+  assert.deepEqual(a.errors, [], `${what}: legacy errors`);
+  assert.ok(a.trace.length > 10, `${what}: game did not run`);
+  for (let i = 0; i < Math.max(a.trace.length, b.trace.length); i++) {
+    const x = a.trace[i], y = b.trace[i];
+    assert.ok(x && y, `${what}: traces end at different steps (${a.trace.length} vs ${b.trace.length})`);
+    assert.equal(y.label, x.label, `${what}: step ${i} label`);
+    assert.equal(y.html, x.html, `${what}: screen differs at ${x.label}`);
+    assert.equal(y.progress, x.progress, `${what}: saved progress differs at ${x.label}`);
+  }
+  assert.deepEqual(b.delays, a.delays, `${what}: timer delays differ`);
+}
+
+for (const [name, id] of [['practice hand', 6], ['Call Bridge', 8], ['29', 10]]) {
+  test(`built game matches v1.0 click for click: ${name} (8 seeds)`, async () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      compare(await playLevel(LEGACY_FILE, id, seed), await playLevel(BUILD_FILE, id, seed), `${name} seed ${seed}`);
+    }
+  });
+}
+
+test('built game matches v1.0: welcome, lessons, quizzes, results, levels, settings (4 seeds)', async () => {
+  const run = async (file, seed) => {
+    const page = openPage(file, { seed, storage: { 'cardschool.v1': { unlocked: 1, stars: {}, audio: { music: false, sfx: false } } } });
+    const trace = [], log = (label) => trace.push({ label, html: page.snapshot(), progress: page.progress() });
+    await page.settle(); log('welcome');
+    await page.click('[data-skill=new]'); log('lesson 1');
+    for (let lvl = 1; lvl <= 5; lvl++) {
+      await page.click('#start'); log(`quiz ${lvl}`);
+      for (let q = 0; q < 8; q++) {
+        const right = [...page.doc.querySelectorAll('.choice')].findIndex((_, i) => (seed + q + i) % 3 === 0);
+        await page.click(`.choice[data-i="${Math.max(0, right)}"]`); log(`quiz ${lvl} q${q} answered`);
+        await page.click('#next'); log(`quiz ${lvl} q${q} next`);
+      }
+      if (page.$('#nx')) { await page.click('#nx'); log(`lesson ${lvl + 1}`); } else break;
+    }
+    await page.click('[data-act=home]'); log('levels');
+    await page.click('#settings'); log('settings');
+    await page.click('[data-theme="dark"]'); log('theme dark');
+    await page.click('[data-skillset="pro"]'); log('pro');
+    await page.click('#reset'); await page.click('#reset'); log('reset');
+    await page.click('#closeset'); await page.click('[data-act=menu]'); log('home');
+    return { trace, delays: page.delays, errors: page.errors };
+  };
+  for (let seed = 1; seed <= 4; seed++) compare(await run(LEGACY_FILE, seed), await run(BUILD_FILE, seed), `learning seed ${seed}`);
+});

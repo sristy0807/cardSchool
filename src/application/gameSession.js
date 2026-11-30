@@ -1,7 +1,7 @@
 // Use case: play one table level (practice hand, Call Bridge or 29).
 // Drives the turn loop: asks bots for moves, waits between steps, plays effects, saves when the
 // game waits for you. All rules come from the domain; all output goes through ports.
-import { newGame, reduce, pending, legalMoves, isLegal, illegalReason, canReveal, bidOptions } from '../domain/games/game.js';
+import { newGame, reduce, pending, legalMoves, isLegal, illegalReason, canReveal, bidOptions, onYourSide } from '../domain/games/game.js';
 import { deck52, deck32 } from '../domain/cards.js';
 import { shuffle, rnd } from '../domain/random.js';
 import { estimateTricks, maxBid29, bestSuit29 } from '../domain/handEval.js';
@@ -38,7 +38,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
     state = r.state;
     moveLog.record({ at: now(), level: level.id, round: state.round, action });
     for (const e of r.events) { const n = narrator.narrate(e, state); if (n) Object.assign(notes, n); }
-    presenter.events(r.events, state);
+    presenter.events(r.events, JSON.parse(JSON.stringify(state)));
     if (render) presenter.render();
     return r.events;
   }
@@ -81,7 +81,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
           await wait(TIMING.resolve); if (!alive) return;
           dispatch({ type: 'RESOLVE_TRICK' });
           const w = state.won;
-          presenter.effect('trickWon', { winner: w });
+          presenter.effect('trickWon', { winner: w, mine: onYourSide(state, w) });
           await wait(TIMING.showWinner); if (!alive) return;
           await wait(presenter.effect('collect', { winner: w })); if (!alive) return;
           dispatch({ type: 'CLEAR_TRICK' }, { render: false });
@@ -129,6 +129,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
       if (!isLegal(state, HUMAN, c)) {
         notes.msg = narrator.illegal(illegalReason(state, HUMAN));
         presenter.effect('illegal', { index: i });
+        persist(); // the save keeps the latest message, as v1.0 did
         return false;
       }
       await act({ type: 'PLAY', seat: HUMAN, card: c });
@@ -148,14 +149,18 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
       return true;
     },
 
-    /** Read model for the table screen. */
+    /** Read model for the table screen: a copy, so the screen cannot change the game. */
     view() {
       const p = pending(state), h = state.hands[HUMAN];
       const myTurn = !dealing && state.phase === 'play' && state.turn === HUMAN && state.trick.length < 4;
       return {
-        state, notes, dealing, myTurn,
+        state: JSON.parse(JSON.stringify(state)), notes: { ...notes }, dealing, myTurn,
         humanKind: !dealing && p.seat === HUMAN ? p.kind : null,
-        legal: myTurn ? legalMoves(state, HUMAN) : [],
+        /** Seat whose call, bid or card the table is waiting for (highlighted). */
+        turnSeat: ['call', 'bid', 'play'].includes(p.kind) ? p.seat : null,
+        /** Seats on your side (you; plus North in 29), for winner highlights. */
+        mySide: [0, 1, 2, 3].map((seat) => onYourSide(state, seat)),
+        legal: myTurn ? legalMoves(state, HUMAN).map((c) => ({ ...c })) : [],
         canReveal: canReveal(state, HUMAN),
         bidOptions: state.phase === 'bid' && state.mode === '29' ? bidOptions(state) : [],
         hints: { call: estimateTricks(h), maxBid: maxBid29(h), bestSuit: bestSuit29(h) },

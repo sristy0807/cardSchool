@@ -21,8 +21,9 @@ const LEGACY_GEN = { suit: 'genSuitQ', rank: 'genRankQ', follow: 'genFollowQ', t
 
 for (const [id, ref] of Object.entries(LEGACY_GEN)) {
   test(`quiz "${id}": 200 seeded questions identical to v1.0`, () => {
+    const { L, reseed } = loadLegacy(1);
     for (let seed = 1; seed <= 200; seed++) {
-      const { L } = loadLegacy(seed);
+      reseed(seed);
       const a = Array.isArray(ref) ? L[ref[0]](ref[1]) : L[ref]();
       const b = GENERATORS[id](mulberry32(seed));
       assert.equal(b.prompt, a.prompt, `seed ${seed} prompt`);

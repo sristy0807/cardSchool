@@ -118,3 +118,18 @@ test('leaving the table stops the bots (dispose)', async () => {
   await p;
   assert.equal(await s.play(0), false);
 });
+
+test('works in browsers without structuredClone (e.g. Safari before 15.4)', async () => {
+  const saved = globalThis.structuredClone;
+  delete globalThis.structuredClone;
+  try {
+    const { make } = setup();
+    const s = make('29', 10, 4);
+    await s.start();
+    let n = 0;
+    while (n++ < 300 && (await step(s)));
+    assert.equal(s.view().done, true);
+  } finally {
+    globalThis.structuredClone = saved;
+  }
+});

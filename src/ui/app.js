@@ -26,6 +26,13 @@ export function createUI({ el, levels, tableMode, progress, saves, audio, music,
   };
 
   const endSession = () => { if (ui.session) { ui.session.dispose(); ui.session = null; } };
+  /** If a game ever fails, don't leave a frozen table: drop the save and go home. */
+  const guard = (p) => p.catch((e) => {
+    console.error('Card School: game stopped', e);
+    saves.clear();
+    endSession();
+    ui.go('home');
+  });
 
   ui.render = () => {
     if (ui.screen !== 'table') endSession();
@@ -42,7 +49,7 @@ export function createUI({ el, levels, tableMode, progress, saves, audio, music,
     ui.tv = newTableView();
     ui.session = newSession(ui, cur);
     ui.screen = 'table';
-    ui.session.start();
+    guard(ui.session.start());
   };
   ui.resumeGame = () => {
     const sv = saves.load();
@@ -55,7 +62,7 @@ export function createUI({ el, levels, tableMode, progress, saves, audio, music,
       ui.tv = newTableView();
       ui.session = newSession(ui, cur, sv);
       ui.go('table');
-      ui.session.resume();
+      guard(ui.session.resume());
     } catch (e) {
       saves.clear();
       endSession();
