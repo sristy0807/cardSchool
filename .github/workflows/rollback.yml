@@ -1,0 +1,58 @@
+name: Roll back
+
+# Restore the whole game (every file except .github/) to an earlier version, as a new commit on
+# main. GitHub Pages and the portfolio site then serve that version. To go forward again, run
+# this with the newer version. History is kept: nothing is deleted.
+# Actions → "Roll back" → Run workflow → version (e.g. v1.2.0; see the Releases page).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to restore, e.g. v1.2.0 (see Releases)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rollback
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Restore that version's files
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$VERSION"; case "$tag" in v*) ;; *) tag="v$tag" ;; esac
+          if ! git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null; then
+            echo "::error::Version $tag not found. Versions: $(git tag -l 'v*' | tr '\n' ' ')"
+            exit 1
+          fi
+          # replace every tracked file except .github/ (workflows stay, so you can roll forward)
+          git ls-files -z | grep -zv '^\.github/' | xargs -0 -r git rm -q --
+          git ls-tree -r -z --name-only "$tag" | grep -zv '^\.github/' | xargs -0 -r git checkout "$tag" --
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then echo "main already matches $tag."; exit 0; fi
+          git commit -q -m "Roll back to $tag" -m "All files except .github/ restored from $tag by the Roll back workflow."
+          git push origin HEAD:main
+          echo "### Rolled back to $tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Tell the website to sync
+        env:
+          SITE_TOKEN: ${{ secrets.SITE_TOKEN }}
+        run: |
+          if [ -z "$SITE_TOKEN" ]; then
+            echo "::notice::No SITE_TOKEN secret: the website syncs on its next scheduled run (every 15 min)."
+            exit 0
+          fi
+          curl -fsS -X POST -H "Authorization: Bearer $SITE_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/sristy0807/sristy/dispatches \
+            -d '{"event_type":"game-updated","client_payload":{"repo":"${{ github.repository }}"}}'

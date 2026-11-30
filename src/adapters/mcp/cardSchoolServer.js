@@ -162,6 +162,34 @@ export function createCardSchoolServer({ service, levels }) {
       return { prompt: plain(q.prompt), show: q.show ? q.show.cards : undefined, choices: q.choices.map(({ ok: right, ...c }) => ({ ...c, correct: right })), explain: plain(q.explain) };
     }, readOnly);
 
+  tool('coach', 'Coach advice for a position you describe (the Card School website uses this in coach mode). ' +
+    'Send only what the player can see: their hand, the current trick, the cards already played this round, this round\'s tricks (for voids), hand sizes, and the trump if known. ' +
+    'Works for Call Bridge calls, 29 bids and trump choice (hand only), and card play (simulation). Returns the move and a short reason.',
+    {
+      position: z.object({
+        mode: z.enum(['cb', '29', 'practice']),
+        phase: z.enum(['bid', 'trump', 'play']),
+        seat: z.number().int().min(0).max(3).default(0),
+        hand: z.array(CARD).max(13),
+        handSizes: z.array(z.number().int().min(0).max(13)).length(4).optional(),
+        trick: z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD })).max(3).optional(),
+        played: z.array(CARD).max(52).optional().describe('cards already played this round (public)'),
+        tricks: z.array(z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD, revealed: z.boolean().optional() })).length(4)).max(12).optional(),
+        trump: SUIT.nullable().optional(),
+        trumpRevealed: z.boolean().optional(),
+        trumpHidden: z.boolean().optional().describe('29: a trump was chosen but is not revealed (and you are not the bidder)'),
+        mustTrump: z.boolean().optional().describe('29: you asked to reveal trump in this trick'),
+        bidder: z.number().int().min(0).max(3).nullable().optional(),
+        bidValue: z.number().int().nullable().optional(),
+        tricksWon: z.array(z.number().int()).length(4).optional(),
+        teamPoints: z.array(z.number().int()).length(2).optional(),
+        auction: z.object({ high: z.number().int() }).passthrough().optional(),
+      }).passthrough(),
+      samples: z.number().int().min(10).max(500).optional(),
+      seed: z.number().int().optional().describe('seed of the simulation only'),
+    },
+    ({ position, samples, seed }) => service.advise(position, { samples, seed }), readOnly);
+
   // ---------- resources ----------
   server.registerResource('lessons', 'cardschool://lessons', { description: 'All Card School lessons (index).', mimeType: 'application/json' },
     async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(levels.map((l) => ({ id: l.id, group: l.group, title: l.title, uri: `cardschool://lessons/${l.id}` }))) }] }));

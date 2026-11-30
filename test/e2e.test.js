@@ -102,3 +102,40 @@ test('built game matches v1.0: welcome, lessons, quizzes, results, levels, setti
   };
   for (let seed = 1; seed <= 4; seed++) compare(await run(LEGACY_FILE, seed), await run(BUILD_FILE, seed), `learning seed ${seed}`);
 });
+
+test('coach mode in the built game: advice and highlights from a real local MCP coach', async () => {
+  const { startCoachServer } = await import('../mcp/http.js');
+  const http = await startCoachServer({ port: 0 });
+  const port = http.address().port;
+  const viaTestPort = (u, o) => fetch(String(u).replace('127.0.0.1:3333', `127.0.0.1:${port}`), o);
+  try {
+    const storage = { 'cardschool.v1': { ...PRO['cardschool.v1'], coach: true } };
+    const page = openPage(BUILD_FILE, { seed: 3, storage, fetch: viaTestPort });
+    await page.settle();
+    assert.equal(page.$('[data-gmode="coach"]').getAttribute('aria-pressed'), 'true');
+    await page.click('[data-q="8"]');
+    const call = await page.waitFor('.coachbar.ready');
+    assert.match(call.textContent, /Call \d/);
+    await page.click('.coachpick');
+    for (let turn = 0; turn < 3; turn++) {
+      const best = await page.waitFor('.hand .card.best', 30000);
+      assert.match(page.$('.coachbar.ready').textContent, /Play /);
+      assert.ok(best.classList.contains('ok'), 'the coach only suggests legal cards');
+      await page.click(best);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally { http.close(); }
+});
+
+test('coach mode with the coach offline: a clear message, and the game still plays', async () => {
+  const storage = { 'cardschool.v1': { ...PRO['cardschool.v1'], coach: true } };
+  const down = async () => { throw new TypeError('fetch failed'); };
+  const page = openPage(BUILD_FILE, { seed: 4, storage, fetch: down });
+  await page.settle();
+  await page.click('[data-q="8"]');
+  const off = await page.waitFor('.coachbar.off');
+  assert.match(off.textContent, /npm run coach/);
+  await page.click('.actions .primary[data-bid]');
+  await page.waitFor('.hand .card.ok');
+  assert.deepEqual(page.errors, []);
+});

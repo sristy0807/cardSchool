@@ -5,6 +5,7 @@ import { newGame, reduce, pending, legalMoves, isLegal, illegalReason, canReveal
 import { deck52, deck32 } from '../domain/cards.js';
 import { shuffle, rnd } from '../domain/random.js';
 import { estimateTricks, maxBid29, bestSuit29 } from '../domain/handEval.js';
+import { publicPosition, roundTricks } from '../domain/analysis/position.js';
 import { isLevelDone, tableStars } from './rewards.js';
 
 /** Pauses (ms) between steps, as in v1.0. */
@@ -26,17 +27,23 @@ const HUMAN = 0;
  * @param {import('./ports.js').ClockPort} deps.now
  * @param {import('../domain/bots/heuristic.js').Strategy[]} deps.bots  strategy per seat (seat 0 unused)
  * @param {{state: object, notes: object}} [deps.restore]  a saved game to continue
+ * @param {import('./ports.js').CoachPort | null} [deps.coach]  coach mode: advice on each of your turns
  */
-export function createGameSession({ level, rand, scheduler, presenter, narrator, saves, progress, moveLog, now, bots, restore }) {
+export function createGameSession({ level, rand, scheduler, presenter, narrator, saves, progress, moveLog, now, bots, restore, coach = null }) {
   let state = restore ? restore.state : newGame(level.mode, { dealer: rnd(rand, 4) });
   const notes = restore ? { msg: '', explain: '', ...restore.notes } : { msg: '', explain: '' };
   let dealing = false, alive = true, running = false;
   const wait = (ms) => scheduler.wait(ms);
+  // public history of this session (coach mode needs this round's completed tricks), turn counter
+  const history = [];
+  let turnNo = 0, coachState = { status: 'idle', turn: -1 };
 
   function dispatch(action, { render = true } = {}) {
     const r = reduce(state, action);
     state = r.state;
+    turnNo++;
     moveLog.record({ at: now(), level: level.id, round: state.round, action });
+    if (coach) { const { deck, ...publicAction } = action; history.push({ round: state.round, action: publicAction }); }
     for (const e of r.events) { const n = narrator.narrate(e, state); if (n) Object.assign(notes, n); }
     presenter.events(r.events, JSON.parse(JSON.stringify(state)));
     if (render) presenter.render();
@@ -53,6 +60,21 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
       await wait(presenter.effect('deal', { perSeat: d.perSeat }));
       dealing = false;
     }
+  }
+
+  /** Coach mode: ask for advice on your turn, sending only what you can see. */
+  function requestAdvice() {
+    if (!coach || !alive) return;
+    const p = pending(state);
+    if (p.seat !== HUMAN || !['call', 'bid', 'trump', 'play'].includes(p.kind)) return;
+    const turn = turnNo;
+    coachState = { status: 'loading', turn };
+    presenter.render();
+    const position = publicPosition(state, HUMAN, roundTricks(history, state.round));
+    coach.ask(position).then(
+      (advice) => { if (alive && turnNo === turn) { coachState = { status: 'ready', advice, turn }; presenter.render(); } },
+      (e) => { if (alive && turnNo === turn) { coachState = { status: 'offline', error: String((e && e.message) || e), turn }; presenter.render(); } },
+    );
   }
 
   function persist() {
@@ -96,7 +118,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
           return;
         }
         if (p.kind === 'summary' || p.kind === 'deal') { presenter.render(); persist(); return; }
-        if (p.seat === HUMAN) { presenter.render(); persist(); return; }
+        if (p.seat === HUMAN) { presenter.render(); persist(); requestAdvice(); return; }
         await wait(TIMING[p.kind]); if (!alive) return;
         let a;
         do { a = bots[p.seat].decide(state, p.seat, p.kind, rand); await act(a); } while (alive && a.type === 'REVEAL');
@@ -140,8 +162,11 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
       if (!idle() || !canReveal(state, HUMAN)) return false;
       dispatch({ type: 'REVEAL', seat: HUMAN });
       persist();
+      requestAdvice();
       return true;
     },
+    /** Coach mode: ask again (e.g. after starting the coach server). */
+    retryCoach() { if (coachState.status === 'offline' && coachState.turn === turnNo) requestAdvice(); },
     async nextRound() {
       if (!idle() || state.phase !== 'summary' || isLevelDone(state)) return false;
       await act({ type: 'NEXT_ROUND', deck: newDeck() });
@@ -166,6 +191,8 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
         hints: { call: estimateTricks(h), maxBid: maxBid29(h), bestSuit: bestSuit29(h) },
         done: isLevelDone(state),
         stars: tableStars(state),
+        /** Coach mode only: {status: 'idle'|'loading'|'ready'|'offline', advice?, error?} for this turn. */
+        coach: coach ? (coachState.turn === turnNo ? { ...coachState } : { status: 'idle' }) : null,
       };
     },
   };

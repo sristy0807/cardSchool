@@ -6,6 +6,8 @@ import { createGameSession } from './gameSession.js';
 import { pending, isLegal, illegalReason, RuleError } from '../domain/games/game.js';
 import { visibleState, knownTrump } from '../domain/games/visible.js';
 import { evaluateMoves, inferVoids } from '../domain/analysis/evaluate.js';
+import { roundTricks } from '../domain/analysis/position.js';
+import { adviseFromPosition } from './coach.js';
 import { mulberry32 } from '../domain/random.js';
 
 const SEAT = 0;
@@ -134,23 +136,13 @@ export function createTableService({ bot, random, now, maxGames = 20, allowSeeds
       return [...games.values()].map((g) => ({ gameId: g.gameId, mode: g.mode, phase: g.session.view().state.phase, ...(allowSeeds ? { seed: g.seed } : {}) }));
     },
 
+    /** Coach advice for a public position sent by a client (e.g. the website in coach mode).
+     *  Stateless: uses only the position; no game on this server is involved. */
+    advise(position, { samples = 200, seed = 1 } = {}) {
+      return adviseFromPosition(position, { bot, rand: mulberry32(seed), samples });
+    },
+
     /** True in analysis mode (seeds accepted and returned). */
     allowSeeds,
   };
-}
-
-/** Completed tricks of one round from the move log, with who asked to reveal trump before playing. */
-function roundTricks(entries, round) {
-  const tricks = [], askedReveal = new Set();
-  let cur = [];
-  for (const { round: r, action: a } of entries) {
-    if (r !== round) continue;
-    if (a.type === 'START_DEAL' || a.type === 'NEXT_ROUND') { cur = []; tricks.length = 0; askedReveal.clear(); }
-    if (a.type === 'REVEAL') askedReveal.add(a.seat);
-    if (a.type === 'PLAY') {
-      cur.push({ p: a.seat, c: a.card, revealed: askedReveal.delete(a.seat) });
-      if (cur.length === 4) { tricks.push(cur); cur = []; }
-    }
-  }
-  return tricks;
 }

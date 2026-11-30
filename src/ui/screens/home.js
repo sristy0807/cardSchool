@@ -3,6 +3,7 @@ import { isRed } from '../../domain/cards.js';
 import { SYM } from '../../domain/notation.js';
 import { cardHTML } from '../components/card.js';
 import { GEAR, audioBtns, starChip, bindCommon, settingsHTML, bindSettings } from './common.js';
+import { APP_VERSION, RELEASES_URL } from '../version.js';
 
 const MODE_NAME = { cb: 'Call Bridge', '29': '29', practice: 'Practice hand' };
 const CHAP_SUIT = { Basics: 'C', Tricks: 'D', 'Call Bridge': 'S', 'Twenty-Nine': 'H' };
@@ -50,16 +51,20 @@ export function renderHome(ui) {
         <p class="tag"><span class="bn">তাসের পাঠশালা</span>From your first card to Call Bridge and 29</p>
       </div>
       <div class="menubtns">
+        <div class="seg modes" data-since="1.3" role="group" aria-label="Game mode"><button data-gmode="solo" aria-pressed="${!data.coach}">Without coach</button><button data-gmode="coach" aria-pressed="${!!data.coach}">With coach</button></div>
+        ${data.coach ? '<p class="modenote" data-since="1.3">The coach runs on your computer (<code>npm run coach</code>) and suggests a move on each of your turns.</p>' : ''}
         ${primary}
         <div class="quick">${q(8, 'cb', 'Call Bridge', 'S')}${q(10, '29', '29', 'H')}</div>
         <button class="mbtn" id="levels">${pro ? 'Lessons' : 'Levels'}<small>${done} of ${levels.length} cleared</small></button>
       </div>
+      <p class="ver" data-since="1.3">Version ${APP_VERSION} · <a href="${RELEASES_URL}" target="_blank" rel="noopener">all versions</a></p>
     </div></div>${welcomeHTML(ui)}${settingsHTML(ui)}`;
   const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = f; };
   on('play', () => ui.openLevel(nx.id));
   on('resume', ui.resumeGame);
   on('levels', () => ui.go('levels'));
   ui.el.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => ui.quickPlay(+b.dataset.q)));
+  ui.el.querySelectorAll('[data-gmode]').forEach((b) => (b.onclick = () => { p.setCoach(b.dataset.gmode === 'coach'); ui.render(); }));
   ui.el.querySelectorAll('[data-skill]').forEach((b) => (b.onclick = () => {
     p.setSkill(b.dataset.skill);
     if (b.dataset.skill === 'new') ui.openLevel(1); else ui.render();

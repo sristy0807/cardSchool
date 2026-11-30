@@ -50,6 +50,20 @@ export function createTablePresenter(ui) {
   };
 }
 
+/** Coach mode panel (only rendered when the session has a coach). */
+function coachHTML(c) {
+  const tag = '<span class="coachtag">Coach</span>';
+  if (c.status === 'ready') return `<div class="coachbar ready" data-since="1.3" role="status">${tag}<span>${c.advice.text}</span></div>`;
+  if (c.status === 'offline') {
+    return `<div class="coachbar off" data-since="1.3" role="status">${tag}<span>Coach is offline. Start it on this computer with <code>npm run coach</code> (if the browser asks to access this device, choose Allow), then</span><button class="btn" id="coachretry">Retry</button></div>`;
+  }
+  if (c.status === 'loading') return `<div class="coachbar" data-since="1.3" role="status">${tag}<span>Thinking…</span></div>`;
+  return `<div class="coachbar" data-since="1.3">${tag}<span>Advice appears on your turn.</span></div>`;
+}
+
+/** What the coach recommends, to highlight it: {card} | {call} | {bid} | {suit}. */
+const coachPick = (v) => (v.coach && v.coach.status === 'ready' ? v.coach.advice : null);
+
 function summaryHTML(v) {
   const g = v.state;
   if (g.mode === 'practice') {
@@ -76,7 +90,7 @@ export function renderTable(ui) {
   if (!session) return;
   const v = session.view(), g = v.state, tv = ui.tv, cur = ui.cur, app = ui.el;
   { const rm = app.querySelector('.modal.lesson'); tv.rulesScroll = rm ? rm.scrollTop : 0; }
-  const { myTurn, legal: L } = v;
+  const { myTurn, legal: L } = v, pick = coachPick(v);
   const turnOf = (p) => v.turnSeat === p;
   const sub = (p) => (g.mode === 'cb' ? `Call ${g.bids[p] ?? '–'} · Won ${g.tricksWon[p]}`
     : g.mode === '29' && g.phase === 'bid' ? (g.auction.passed[p] ? 'passed' : g.auction.holder === p ? `bid ${g.auction.high}` : '&nbsp;')
@@ -96,20 +110,22 @@ export function renderTable(ui) {
   if (v.humanKind === 'call') {
     const est = v.hints.call;
     const calls = Array.from({ length: CALL_RANGE.max - CALL_RANGE.min + 1 }, (_, i) => CALL_RANGE.min + i);
-    actions = `${calls.map((n) => `<button class="${n === est ? 'primary' : 'btn'}" data-bid="${n}">${n}</button>`).join('')}<div class="hint">Your call: how many tricks will you win? Suggested: <b>${est}</b> (Aces, Kings with company, extra spades).</div>`;
+    actions = `${calls.map((n) => `<button class="${n === est ? 'primary' : 'btn'}${pick && pick.kind === 'call' && pick.call === n ? ' coachpick' : ''}" data-bid="${n}">${n}</button>`).join('')}<div class="hint">Your call: how many tricks will you win? Suggested: <b>${est}</b> (Aces, Kings with company, extra spades).</div>`;
   }
   if (v.humanKind === 'bid') {
     const a = g.auction, nx = v.bidOptions[0], mx = v.hints.maxBid;
-    actions = `${v.bidOptions.map((b) => `<button class="btn" data-b29="${b}">Bid ${b}</button>`).join('')}<button class="btn" data-b29="pass">Pass</button>
+    const cp = (b) => (pick && pick.kind === 'bid' && pick.bid === b ? ' coachpick' : '');
+    actions = `${v.bidOptions.map((b) => `<button class="btn${cp(b)}" data-b29="${b}">Bid ${b}</button>`).join('')}<button class="btn${cp('pass')}" data-b29="pass">Pass</button>
       <div class="hint">${a.holder !== null ? `Highest bid: ${a.high} by ${SEATN[a.holder]}. ` : ''}${mx >= nx ? `Your 4 cards look good for up to about <b>${mx}</b>.` : 'Your 4 cards look weak — passing is sensible.'} Strong hands have the J or 9 with other cards of the same suit.</div>`;
   }
   if (v.humanKind === 'trump') {
-    actions = `${SUITS.map((s) => `<button class="btn" data-tr="${s}"><span class="${isRed(s) ? 'redt' : ''}">${SYM[s]}</span> ${SNAME[s]}</button>`).join('')}<div class="hint">Suggested: ${SYM[v.hints.bestSuit]} — your strongest suit among these 4 cards.</div>`;
+    actions = `${SUITS.map((s) => `<button class="btn${pick && pick.kind === 'trump' && pick.suit === s ? ' coachpick' : ''}" data-tr="${s}"><span class="${isRed(s) ? 'redt' : ''}">${SYM[s]}</span> ${SNAME[s]}</button>`).join('')}<div class="hint">Suggested: ${SYM[v.hints.bestSuit]} — your strongest suit among these 4 cards.</div>`;
   }
   if (v.canReveal) actions = `<button class="primary" id="reveal">Reveal trump</button><div class="hint">You have no ${SNAME[g.trick[0].c.s]}. Reveal trump (then you must play one if you have it), or just discard any card.</div>`;
 
   const trick = g.trick.map((t, i) => `<div class="slot slot${t.p} ${g.won === t.p ? 'win' + (v.mySide[t.p] ? ' mine' : '') : ''} ${i === 0 ? 'lead' : ''}">${cardHTML(t.c)}</div>`).join('');
-  const hand = g.hands[0].map((c, i) => cardHTML(c, { attr: `data-c="${i}"`, cls: (myTurn ? (L.some((x) => sameCard(x, c)) ? 'ok' : 'no') : '') + (tv.shakeIdx === i ? ' shake' : '') })).join('');
+  const best = (c) => (myTurn && pick && pick.kind === 'play' && sameCard(pick.best, c) ? ' best' : '');
+  const hand = g.hands[0].map((c, i) => cardHTML(c, { attr: `data-c="${i}"`, cls: (myTurn ? (L.some((x) => sameCard(x, c)) ? 'ok' : 'no') : '') + best(c) + (tv.shakeIdx === i ? ' shake' : '') })).join('');
   const msg = v.notes.msg || (myTurn ? (g.trick.length ? 'Your turn — play a glowing card.' : 'Your lead — play any card.') : '&nbsp;');
   const summary = g.phase === 'summary'
     ? `<div class="overlay"><div class="modal">${summaryHTML(v)}${v.done ? starsHTML(v.stars) : ''}<div class="actions">${v.done ? `${cur.id < ui.levels.length ? '<button class="primary" id="nxl">Next level →</button>' : ''}<button class="btn" id="again">Play again</button><button class="btn" data-act="home">All levels</button>` : `<button class="primary" id="nr">Next ${g.mode === '29' ? 'deal' : 'round'} →</button>`}</div></div></div>`
@@ -118,7 +134,7 @@ export function renderTable(ui) {
   app.innerHTML = `<div class="tbl">${topbar(ui, `<button class="btn" id="rules">Rules</button>`)}<div class="info">${info}</div>
     <div class="board">${seat(2)}${seat(1)}<div class="center">${trick}</div>${seat(3)}</div>
     <div class="status"><div class="msg ${tv.warn ? 'warn' : ''}">${msg}</div>
-    <div class="explainbar">${v.notes.explain}</div></div>
+    <div class="explainbar">${v.notes.explain}</div>${v.coach ? coachHTML(v.coach) : ''}</div>
     <div class="actions ${g.phase === 'play' ? 'inplay' : ''}">${actions}</div>
     <div class="mine"><div class="youbar">${seat(0)}</div>
     <div class="hand" style="--n:${g.hands[0].length}">${hand}</div></div></div>
@@ -141,6 +157,7 @@ export function renderTable(ui) {
   app.querySelectorAll('[data-tr]').forEach((e) => (e.onclick = () => session.chooseTrump(e.dataset.tr)));
   const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = f; };
   on('reveal', () => session.reveal());
+  on('coachretry', () => session.retryCoach());
   on('nr', () => session.nextRound());
   on('again', ui.startLevel);
   on('nxl', () => ui.openLevel(cur.id + 1));
