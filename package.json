@@ -1,16 +1,18 @@
 {
   "name": "card-school",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Learn to play cards from zero: Call Bridge and 29.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "check:build": "node scripts/build.mjs --check",
-    "check:deps": "depcruise src --config .dependency-cruiser.cjs",
+    "check:deps": "depcruise src mcp --config .dependency-cruiser.cjs",
     "test": "node --test \"test/*.test.js\"",
     "test:fast": "node --test test/rules.test.js test/session.test.js test/purity.test.js",
-    "ci": "npm run check:deps && npm test && npm run check:build"
+    "ci": "npm run check:deps && npm test && npm run check:build",
+    "mcp": "node mcp/server.js",
+    "mcp:inspect": "npx @modelcontextprotocol/inspector node mcp/server.js"
   },
   "devDependencies": {
     "dependency-cruiser": "^18.9.0",
@@ -19,5 +21,12 @@
   },
   "engines": {
     "node": ">=22.22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "card-school-mcp": "mcp/server.js"
   }
 }

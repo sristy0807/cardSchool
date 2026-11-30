@@ -45,6 +45,13 @@ module.exports = {
       from: { path: '^src/ui/' },
       to: { path: '^src/adapters/' },
     },
+    {
+      name: 'src-not-mcp-root',
+      comment: 'mcp/server.js is the MCP composition root: nothing in src/ imports it.',
+      severity: 'error',
+      from: { path: '^src/' },
+      to: { path: '^mcp/' },
+    },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
   ],
   options: { doNotFollow: { path: 'node_modules' }, moduleSystems: ['es6'] },
