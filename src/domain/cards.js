@@ -31,6 +31,10 @@ export function deck32() {
   return d;
 }
 
+/** Is this a real card of the deck used in this mode? (29 uses 7..A only) */
+export const isInDeck = (c, mode) =>
+  !!c && SUITS.includes(c.s) && Number.isInteger(c.r) && c.r >= (mode === '29' ? 7 : 2) && c.r <= 14;
+
 const SUIT_ORDER = { S: 0, H: 1, C: 2, D: 3 };
 /** Sorts a hand in place (spades, hearts, clubs, diamonds; high to low) and returns it. */
 export function sortHand(h, mode) {

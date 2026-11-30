@@ -17,3 +17,12 @@ export function winnerIdx(cards, trump, mode = 'std') {
 }
 
 export const trickPoints = (cards) => cards.reduce((a, c) => a + pts(c), 0);
+
+/**
+ * Everything about a finished (or partial) trick: who wins and why.
+ * @returns {{winnerIndex: number, winner: object, led: string, trumped: boolean, points: number}}
+ */
+export function describeTrick(cards, trump, mode = 'std') {
+  const w = winnerIdx(cards, trump, mode), wc = cards[w];
+  return { winnerIndex: w, winner: wc, led: cards[0].s, trumped: !!(trump && wc.s === trump && cards[0].s !== trump), points: trickPoints(cards) };
+}

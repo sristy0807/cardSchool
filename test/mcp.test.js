@@ -13,8 +13,9 @@ import { GENERATORS } from '../src/application/quiz.js';
 import { mulberry32 } from '../src/domain/random.js';
 import { LEVELS } from '../src/content/levels.js';
 
-async function connect() {
-  const service = createTableService({ bot: heuristicBot, newSeed: () => 7, now: () => 0 });
+/** analysis: true = seeded, repeatable deals (testing mode); false = normal play (no seeds). */
+async function connect({ analysis = true } = {}) {
+  const service = createTableService({ bot: heuristicBot, random: mulberry32(Date.now() & 0xffff), now: () => 0, allowSeeds: analysis });
   const server = createCardSchoolServer({ service, levels: LEVELS });
   const client = new Client({ name: 'test', version: '0' });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -179,15 +180,63 @@ test('lessons are readable plain text', async () => {
   assert.ok(!/<[a-z/]/i.test(text), 'no HTML left');
 });
 
+test('normal play: no seeds in or out, so a running game cannot be cloned', async () => {
+  const { call } = await connect({ analysis: false });
+  const a = (await call('new_deal', { mode: '29' })).data;
+  assert.equal('seed' in a, false, 'new_deal does not reveal a seed');
+  assert.ok((await call('list_games')).data.games.every((g) => !('seed' in g)), 'list_games does not reveal seeds');
+  assert.equal((await call('new_deal', { mode: '29', seed: 1 })).error.error, 'seeds_disabled', 'seeds are rejected');
+  const hands = new Set();
+  for (let i = 0; i < 5; i++) hands.add(JSON.stringify((await call('new_deal', { mode: 'cb' })).data.table.hand));
+  assert.equal(hands.size, 5, 'every unseeded deal is different');
+});
+
+test('the domain decides call and bid ranges (errors carry the allowed range)', async () => {
+  const { call } = await connect();
+  const cb = (await call('new_deal', { mode: 'cb', seed: 3 })).data;
+  const e = (await call('make_call', { gameId: cb.gameId, tricks: 9 })).error;
+  assert.equal(e.error, 'bad_call');
+  assert.deepEqual(e.detail, { min: 1, max: 8 });
+  for (let seed = 1; seed < 30; seed++) {
+    const g = (await call('new_deal', { mode: '29', seed })).data;
+    if (g.table.waitingFor.kind !== 'bid') continue;
+    const b = (await call('make_bid', { gameId: g.gameId, bid: 15 })).error;
+    assert.equal(b.error, 'bad_bid');
+    assert.equal(b.detail.min, g.table.bidOptions[0]);
+    assert.equal(b.detail.max, 28);
+    return;
+  }
+  assert.fail('no bidding turn found');
+});
+
+test('analysis inputs are checked: real cards of the mode, no duplicates, 13 / 4 card hands', async () => {
+  const { call } = await connect();
+  assert.equal((await call('explain_trick', { cards: ['2H', '3H', 'JH'], mode: '29' })).error.error, 'bad_cards');
+  assert.equal((await call('explain_trick', { cards: ['AH', 'AH'], mode: 'cb' })).error.error, 'bad_cards');
+  assert.equal((await call('explain_trick', { cards: ['AH', 'KH'], mode: 'none', trump: 'S' })).error.error, 'bad_input');
+  assert.equal((await call('suggest_bid', { hand: ['7H', '8C', '7D', '8S'], mode: '29' })).data.suggestion, 'pass');
+  assert.equal((await call('suggest_bid', { hand: ['7H', '8C', '7D', '8S'], mode: '29' })).data.maxBid, null);
+  assert.equal((await call('suggest_bid', { hand: ['JH', '9H', 'AH', '8C'], mode: '29' })).data.trump, 'H');
+  assert.equal((await call('suggest_bid', { hand: ['AS', 'KS', 'QS', 'JS'], mode: 'cb' })).error.error, 'bad_input');
+});
+
+test('unknown lessons and games are "resource not found"', async () => {
+  const { client } = await connect();
+  for (const uri of ['cardschool://lessons/1.0', 'cardschool://lessons/99', 'cardschool://games/g42/log']) {
+    await assert.rejects(client.readResource({ uri }), (e) => e.code === -32002, uri);
+  }
+});
+
 test('the real server starts over stdio and answers', async () => {
   const client = new Client({ name: 'stdio-test', version: '0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../mcp/server.js', import.meta.url))], stderr: 'pipe' });
   await client.connect(transport);
   try {
-    const r = await client.callTool({ name: 'new_deal', arguments: { mode: '29', seed: 1 } });
+    const r = await client.callTool({ name: 'new_deal', arguments: { mode: '29' } });
     const t = JSON.parse(r.content[0].text);
     assert.equal(t.gameId, 'g1');
     assert.equal(t.table.hand.length, 4);
+    assert.equal('seed' in t, false, 'normal mode by default');
   } finally {
     await client.close();
   }

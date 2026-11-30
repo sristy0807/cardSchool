@@ -42,16 +42,16 @@ Enforced by:
 
 | Module | Responsibility |
 |---|---|
-| `cards.js` | `Card {s, r}` (r 2..14; 11 J, 12 Q, 13 K, 14 A), decks (52 / 32), card power (`std` or `29` order), 29 points, `sortHand` |
+| `cards.js` | `Card {s, r}` (r 2..14; 11 J, 12 Q, 13 K, 14 A), decks (52 / 32), `isInDeck(card, mode)`, card power (`std` or `29` order), 29 points, `sortHand` |
 | `notation.js` | Vocabulary: suit symbols, English and Bangla names, `cname` ("Q♥"), `longName`, `fmt` for scores |
 | `random.js` | `mulberry32(seed)`, `rnd`, `pick`, `shuffle`. Randomness is always injected as `rand: () => number` |
-| `trick.js` | `beats`, `winnerIdx`, `trickPoints` |
-| `scoring.js` | Call Bridge round score (tenths), 29 made-bid check, teams |
+| `trick.js` | `beats`, `winnerIdx`, `trickPoints`, `describeTrick` (winner, led suit, trumped?, points) |
+| `scoring.js` | Call Bridge round score (tenths), 29 `madeBid29` / `madeBid`, `gamePoint29` (±1), teams |
 | `handEval.js` | `estimateTricks` (Call Bridge call), `suitScore29`, `maxBid29`, `bestSuit29` |
 | `games/game.js` | The table game as a state machine (below) |
 | `games/visible.js` | Information hiding: `visibleState(state, seat)`, `knownTrump` |
 | `bots/heuristic.js` | `Strategy` interface and the computer players |
-| `analysis/evaluate.js` | Monte Carlo move evaluation: `evaluateMoves`, `sampleWorld`, `playOut` |
+| `analysis/evaluate.js` | Monte Carlo move evaluation: `evaluateMoves`, `sampleWorld`, `playOut`, `inferVoids` |
 
 ### 2.1 Table game state machine (`games/game.js`)
 
@@ -88,6 +88,8 @@ Enforced by:
 | `CLEAR_TRICK` | trick resolved | `trickCleared {winner}` |
 | `END_DEAL` | hands empty | `dealEnded {final}` |
 
+**Limits:** `CALL_RANGE` (Call Bridge calls 1-8) and `bidRange(state)` (29: above the high bid, 16-28) are the single source for the domain checks, the website buttons and the MCP tools. Range errors carry `{min, max}`.
+
 **Queries:** `pending(state)` (what the game waits for: `deal`, `call`, `bid`, `trump`, `play` with a seat, or `resolve`, `clear`, `endDeal`, `summary`), `legalMoves`, `isLegal`, `illegalReason`, `canReveal`, `bidOptions`, `dealOutcome`, `effectiveTrump`, `onYourSide`.
 
 ### 2.2 Information hiding (`games/visible.js`)
@@ -96,14 +98,21 @@ Enforced by:
 
 ### 2.3 Move evaluation (`analysis/evaluate.js`)
 
-`evaluateMoves(state, seat, {rand, bot, samples = 200})` (determinized Monte Carlo):
-1. `sampleWorld`: deal the cards the seat cannot see to the other seats at random. Each hand keeps its size, and known voids are respected (from the current trick: a seat that did not follow the led suit has none of it). In 29, an unknown hidden trump is guessed per world.
+`evaluateMoves(state, seat, {rand, bot, samples = 200, voids})` (determinized Monte Carlo):
+1. `sampleWorld`: deal the cards the seat cannot see to the other seats at random. Each hand keeps its size, and known voids are respected. Voids come from `inferVoids`, applied to this round's earlier tricks (passed in as `voids`) and the current trick:
+   - a seat that did not follow the led suit has none of it;
+   - in Call Bridge, a seat that did not follow and did not play a spade has no spades;
+   - in 29, a seat that asked to reveal trump and then did not play trump has none.
+
+   In 29, a hidden trump the seat doesn't know is guessed uniformly per world.
 2. In each world, every legal card is played and `playOut` lets the bot finish the deal.
 3. The result per card is the mean ± standard error of tricks won (Call Bridge, practice) or team points (29) from now to the end of the deal.
 
 All cards are tried in the same worlds with the same bot randomness (common random numbers), so differences between cards are not just luck. Deterministic for a given `rand`. Cost: about 2 s for 13 cards × 200 samples on one CPU core.
 
-Known approximation: voids shown in earlier tricks are not used (the state does not keep trick history).
+Known approximations: the hidden 29 trump guess ignores the auction (a bidder usually picks their longest suit); in the website session no history is passed, so only the current trick's voids are used there. `tableService` derives earlier tricks from its move log.
+
+Fairness: the output depends only on information the seat may know. `test/analysis.test.js` changes the hidden hands and the hidden trump and checks that the result stays identical.
 
 ## 3. Application
 
@@ -111,7 +120,7 @@ Known approximation: voids shown in earlier tricks are not used (the state does 
 |---|---|
 | `ports.js` | JSDoc shapes of the ports: `StoragePort`, `SchedulerPort`, `TablePresenter`, `Narrator`, `MoveLogPort`, `CoachPort`, `RandPort`, `ClockPort` |
 | `gameSession.js` | Use case "play a table level": turn loop, bot moves, pauses (`TIMING`), deal / collect effects, saving, stars. Human is seat 0 |
-| `tableService.js` | Use case for AI agents: many games by id, `GameSession` with headless ports, structured events, `visibleState`, evaluation, public move log |
+| `tableService.js` | Use case for AI agents: many games by id, `GameSession` with headless ports, structured events (bots' secret trump hidden), `visibleState`, evaluation with voids from the move log, public move log. Normal mode uses an unpredictable `random` and never accepts or returns seeds; `allowSeeds` (analysis mode) enables repeatable seeded deals |
 | `quiz.js` | Question generators (data, not HTML) and a quiz run |
 | `progress.js` | Stars, unlocks, stats, settings (`localStorage` key `cardschool.v1`) |
 | `saves.js` | Saved table game (`cardschool.game.v2`; migrates v1.0 saves) |
@@ -137,7 +146,7 @@ Your actions (`call`, `bid`, `pass`, `chooseTrump`, `play(index)`, `reveal`, `ne
 | narrator | `ui/narrator.js` (English messages) | silent (agents get events) | `ui/narrator.js` |
 | saves / progress | `saves.js` / `progress.js` | no-op | memory |
 | moveLog | `createMemoryMoveLog` | per-game log (public view via `log()`) | memory |
-| rand | `Math.random` | `mulberry32(seed)` | `mulberry32(seed)` |
+| rand | `Math.random` | crypto random (normal) / `mulberry32(seed)` (analysis mode) | `mulberry32(seed)` |
 
 ## 4. Adapters
 
@@ -170,7 +179,7 @@ Your actions (`call`, `bid`, `pass`, `chooseTrump`, `play(index)`, `reveal`, `ne
 | `content.test.js` | Lessons and 1,400 quiz questions equal v1.0 |
 | `e2e.test.js` | Built game vs v1.0 in jsdom by DOM clicks: screen HTML, saved progress, timer delays (animations on and off) |
 | `purity.test.js` | No globals in `domain/` and `application/` |
-| `analysis.test.js` | Information hiding, sampled worlds, playout, move evaluation |
-| `mcp.test.js` | MCP client plays whole levels with tools only; hiding; errors; teaching tools; lessons; stdio startup |
+| `analysis.test.js` | Information hiding, sampled worlds, void inference, playout, move evaluation, evaluation ignores hidden info, 29 errors never reveal a hidden trump |
+| `mcp.test.js` | MCP client plays whole levels with tools only; no seeds in normal mode (no cloning); hiding; domain ranges; input checks; errors; resources; stdio startup |
 
-`npm test` runs all (~2.5 min). `npm run test:fast` for the dev loop. `npm run ci` = boundaries + tests + build check (also in GitHub Actions).
+`npm test` runs all (about 2.5 min). `npm run test:fast` for the dev loop. `npm run ci` = boundaries + tests + build check (also in GitHub Actions).

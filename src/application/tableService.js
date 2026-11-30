@@ -4,8 +4,8 @@
 // structured events that happened (your move and the bots' replies) and your visible table.
 import { createGameSession } from './gameSession.js';
 import { pending, isLegal, illegalReason, RuleError } from '../domain/games/game.js';
-import { visibleState } from '../domain/games/visible.js';
-import { evaluateMoves } from '../domain/analysis/evaluate.js';
+import { visibleState, knownTrump } from '../domain/games/visible.js';
+import { evaluateMoves, inferVoids } from '../domain/analysis/evaluate.js';
 import { mulberry32 } from '../domain/random.js';
 
 const SEAT = 0;
@@ -21,17 +21,20 @@ export const publicEvent = (e) => (e.type === 'trumpChosen' && e.seat !== SEAT ?
 /**
  * @param {object} deps
  * @param {import('../domain/bots/heuristic.js').Strategy} deps.bot  strategy for seats 1-3 (and simulations)
- * @param {() => number} deps.newSeed  source of seeds when the caller gives none
+ * @param {() => number} deps.random  unpredictable random source in [0, 1) (crypto in production),
+ *        used for normal games so there is no seed anyone could search for
  * @param {import('./ports.js').ClockPort} deps.now
  * @param {number} [deps.maxGames]  oldest games are dropped beyond this
+ * @param {boolean} [deps.allowSeeds]  analysis mode: accept and return deal seeds. Off by default,
+ *        because a known seed lets anyone rebuild the deal (all hidden cards and the hidden trump).
  */
-export function createTableService({ bot, newSeed, now, maxGames = 20 }) {
+export function createTableService({ bot, random, now, maxGames = 20, allowSeeds = false }) {
   const games = new Map();
   let counter = 0;
 
   function get(gameId) {
     const g = games.get(gameId);
-    if (!g) throw new RuleError('unknown_game', { gameId, known: [...games.keys()] });
+    if (!g) throw new RuleError('unknown_game', { gameId });
     return g;
   }
 
@@ -54,18 +57,22 @@ export function createTableService({ bot, newSeed, now, maxGames = 20 }) {
     /** Start a new game; bots act until it is your turn. */
     async newGame({ mode, seed }) {
       if (!(mode in LEVEL_FOR_MODE)) throw new RuleError('bad_mode', { mode, modes: Object.keys(LEVEL_FOR_MODE) });
-      const s0 = Number.isInteger(seed) ? seed : newSeed();
+      if (seed !== undefined && !allowSeeds) throw new RuleError('seeds_disabled', { why: 'seeds are only accepted in analysis mode; a known seed reveals the whole deal' });
+      // analysis mode: a seeded, repeatable deal; normal mode: unpredictable randomness, no seed at all
+      const s0 = allowSeeds ? (Number.isInteger(seed) ? seed : Math.floor(random() * 2 ** 31)) : undefined;
+      const rand = allowSeeds ? mulberry32(s0) : random;
       const gameId = 'g' + ++counter;
       const moveLog = { entries: [], record(e) { this.entries.push(e); } };
       const g = { gameId, mode, seed: s0, moveLog, buffer: null };
       const presenter = { render() {}, effect: () => 0, events: (evts) => { if (g.buffer) g.buffer.push(...evts); } };
       g.session = createGameSession({
-        level: { id: LEVEL_FOR_MODE[mode], mode }, rand: mulberry32(s0), scheduler: instant, presenter,
+        level: { id: LEVEL_FOR_MODE[mode], mode }, rand, scheduler: instant, presenter,
         narrator: silentNarrator, saves: noSaves, progress: noProgress, moveLog, now, bots: [null, bot, bot, bot],
       });
       games.set(gameId, g);
       while (games.size > maxGames) games.delete(games.keys().next().value);
-      return { gameId, seed: s0, ...(await step(g, () => g.session.start())) };
+      const result = await step(g, () => g.session.start());
+      return allowSeeds ? { gameId, seed: s0, ...result } : { gameId, ...result };
     },
 
     /** Your view of the table. */
@@ -81,11 +88,7 @@ export function createTableService({ bot, newSeed, now, maxGames = 20 }) {
       const g = get(gameId), session = g.session;
       switch (a.type) {
         case 'call': expect(g, 'call'); return step(g, () => session.call(a.n));
-        case 'bid': {
-          const s = expect(g, 'bid'), min = Math.max(16, s.auction.high + 1);
-          if (!(a.value >= min && a.value <= 28)) throw new RuleError('bad_bid', { min, max: 28 });
-          return step(g, () => session.bid(a.value));
-        }
+        case 'bid': expect(g, 'bid'); return step(g, () => session.bid(a.value)); // range checked by the domain
         case 'pass': expect(g, 'bid'); return step(g, () => session.pass());
         case 'trump': expect(g, 'trump'); return step(g, () => session.chooseTrump(a.suit));
         case 'reveal': {
@@ -108,10 +111,12 @@ export function createTableService({ bot, newSeed, now, maxGames = 20 }) {
       }
     },
 
-    /** Compare your legal cards by simulation (only your own knowledge is used). */
+    /** Compare your legal cards by simulation (only your own knowledge is used: your hand, the
+     *  public plays, and voids deduced from this round's earlier tricks). */
     evaluate(gameId, { samples = 200, seed = 1 } = {}) {
-      const s = get(gameId).session.view().state;
-      return evaluateMoves(s, SEAT, { rand: mulberry32(seed), bot, samples });
+      const g = get(gameId), s = g.session.view().state;
+      const voids = inferVoids(roundTricks(g.moveLog.entries, s.round), { mode: s.mode, trump: knownTrump(s, SEAT) });
+      return evaluateMoves(s, SEAT, { rand: mulberry32(seed), bot, samples, voids });
     },
 
     /** Every public action so far (yours and the bots'). Hidden information is removed:
@@ -124,6 +129,27 @@ export function createTableService({ bot, newSeed, now, maxGames = 20 }) {
       });
     },
 
-    list() { return [...games.values()].map((g) => ({ gameId: g.gameId, mode: g.mode, seed: g.seed, phase: g.session.view().state.phase })); },
+    list() {
+      return [...games.values()].map((g) => ({ gameId: g.gameId, mode: g.mode, phase: g.session.view().state.phase, ...(allowSeeds ? { seed: g.seed } : {}) }));
+    },
+
+    /** True in analysis mode (seeds accepted and returned). */
+    allowSeeds,
   };
+}
+
+/** Completed tricks of one round from the move log, with who asked to reveal trump before playing. */
+function roundTricks(entries, round) {
+  const tricks = [], askedReveal = new Set();
+  let cur = [];
+  for (const { round: r, action: a } of entries) {
+    if (r !== round) continue;
+    if (a.type === 'START_DEAL' || a.type === 'NEXT_ROUND') { cur = []; tricks.length = 0; askedReveal.clear(); }
+    if (a.type === 'REVEAL') askedReveal.add(a.seat);
+    if (a.type === 'PLAY') {
+      cur.push({ p: a.seat, c: a.card, revealed: askedReveal.delete(a.seat) });
+      if (cur.length === 4) { tricks.push(cur); cur = []; }
+    }
+  }
+  return tricks;
 }

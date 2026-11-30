@@ -21,7 +21,7 @@ Learn to play cards from zero: a browser game that teaches step by step, then le
 
 ## AI agents (MCP server)
 
-`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 15 tools (play, legal moves, move evaluation by simulation, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp`, or add it to Claude Desktop. See [docs/MCP.md](docs/MCP.md).
+`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 15 tools (play, legal moves, move evaluation by simulation, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp`, or add it to Claude Desktop. Normal mode never reveals hidden cards; `CARDSCHOOL_MCP_ANALYSIS=1` enables repeatable seeded deals for testing. See [docs/MCP.md](docs/MCP.md).
 
 ## Architecture
 
@@ -62,7 +62,7 @@ The build bundles everything into **one self-contained `index.html`** (HTML, CSS
 ```
 npm install
 npm run build        # src/ → index.html (commit both)
-npm test             # everything (~2 min): rules, sessions, saves, parity + end-to-end vs v1.0
+npm test             # everything (about 2.5 min): rules, sessions, saves, parity + end-to-end vs v1.0
 npm run test:fast    # quick dev loop: rules, sessions, purity
 npm run check:deps   # layer boundaries
 npm run ci           # all of the above + "is index.html up to date?"

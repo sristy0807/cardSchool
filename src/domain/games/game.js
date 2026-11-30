@@ -2,8 +2,8 @@
 // Covers the practice hand, Call Bridge and 29. Field names match the saved games of v1.0,
 // so old saves still load.
 import { sortHand, sameCard } from '../cards.js';
-import { winnerIdx, trickPoints } from '../trick.js';
-import { callBridgeRound10, madeBid29 } from '../scoring.js';
+import { describeTrick } from '../trick.js';
+import { callBridgeRound10, madeBid29, gamePoint29 } from '../scoring.js';
 
 /** @typedef {import('../cards.js').Card} Card */
 /** @typedef {'practice'|'cb'|'29'} Mode */
@@ -18,6 +18,10 @@ export class RuleError extends Error {
 }
 
 export const DECK_SIZE = { practice: 52, cb: 52, '29': 32 };
+/** Call Bridge calls allowed (as offered by the game). */
+export const CALL_RANGE = Object.freeze({ min: 1, max: 8 });
+/** 29 bids allowed right now: above the current high bid, from 16 up to 28. */
+export const bidRange = (s) => ({ min: Math.max(16, s.auction.high + 1), max: 28 });
 export const rankMode = (s) => (s.mode === '29' ? '29' : 'std');
 /** Trump that counts right now: in 29 it only counts once revealed. */
 export const effectiveTrump = (s) => (s.mode === '29' ? (s.trumpRevealed ? s.trump : null) : s.trump);
@@ -86,8 +90,8 @@ export function canReveal(s, p) {
 
 /** 29 auction: the bids a seat may make now. */
 export function bidOptions(s) {
-  const nx = Math.max(16, s.auction.high + 1), out = [];
-  for (let v = nx; v <= Math.min(28, nx + 3); v++) out.push(v);
+  const { min, max } = bidRange(s), out = [];
+  for (let v = min; v <= Math.min(max, min + 3); v++) out.push(v);
   return out;
 }
 
@@ -133,7 +137,7 @@ const HANDLERS = {
 
   CALL(s, { seat, n }, ev) {
     need(s.phase === 'bid' && s.mode === 'cb' && s.bidTurn === seat && s.bids[seat] === null, 'not_your_call');
-    need(Number.isInteger(n) && n >= 1 && n <= 13, 'bad_call');
+    need(Number.isInteger(n) && n >= CALL_RANGE.min && n <= CALL_RANGE.max, 'bad_call', { ...CALL_RANGE });
     s.bids[seat] = n;
     s.bidTurn = (seat + 1) % 4;
     s.bidCount++;
@@ -148,7 +152,8 @@ const HANDLERS = {
   BID(s, { seat, value }, ev) {
     const a = s.auction;
     need(s.phase === 'bid' && s.mode === '29' && a.turn === seat && !a.passed[seat] && a.holder !== seat, 'not_your_bid');
-    need(Number.isInteger(value) && value >= Math.max(16, a.high + 1) && value <= 28, 'bad_bid');
+    const range = bidRange(s);
+    need(Number.isInteger(value) && value >= range.min && value <= range.max, 'bad_bid', range);
     a.high = value;
     a.holder = seat;
     ev.push({ type: 'bid', seat, value });
@@ -194,13 +199,12 @@ const HANDLERS = {
 
   RESOLVE_TRICK(s, _a, ev) {
     need(s.phase === 'play' && s.trick.length === 4 && s.won === null, 'trick_not_full');
-    const cards = s.trick.map((t) => t.c), tr = effectiveTrump(s);
-    const wi = winnerIdx(cards, tr, rankMode(s)), w = s.trick[wi].p, wc = cards[wi];
+    const d = describeTrick(s.trick.map((t) => t.c), effectiveTrump(s), rankMode(s)), w = s.trick[d.winnerIndex].p;
     s.tricksWon[w]++;
-    let points = null;
-    if (s.mode === '29') { points = trickPoints(cards); s.teamPts[w % 2] += points; }
+    const points = s.mode === '29' ? d.points : null;
+    if (points !== null) s.teamPts[w % 2] += points;
     s.won = w;
-    ev.push({ type: 'trickWon', winner: w, card: wc, led: cards[0].s, trumped: !!(tr && wc.s === tr && cards[0].s !== tr), points });
+    ev.push({ type: 'trickWon', winner: w, card: d.winner, led: d.led, trumped: d.trumped, points });
   },
 
   CLEAR_TRICK(s, _a, ev) {
@@ -217,7 +221,7 @@ const HANDLERS = {
     need(s.phase === 'play' && s.trick.length === 0 && handsEmpty(s), 'deal_not_over');
     const o = dealOutcome(s);
     if (o.mode === 'cb') o.round10.forEach((v, p) => (s.scores10[p] += v));
-    if (o.mode === '29') s.game[o.bidTeam] += o.made ? 1 : -1;
+    if (o.mode === '29') s.game[o.bidTeam] += gamePoint29(o.made);
     s.phase = 'summary';
     ev.push({ type: 'dealEnded', final: isFinalRound(s) });
   },

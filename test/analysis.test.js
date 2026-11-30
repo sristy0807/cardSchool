@@ -1,12 +1,12 @@
 // Information hiding and move evaluation (domain).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame, reduce, pending } from '../src/domain/games/game.js';
+import { newGame, reduce, pending, legalMoves, illegalReason } from '../src/domain/games/game.js';
 import { deck52, deck32, sameCard } from '../src/domain/cards.js';
 import { shuffle, mulberry32 } from '../src/domain/random.js';
 import { heuristicBot } from '../src/domain/bots/heuristic.js';
 import { visibleState, knownTrump } from '../src/domain/games/visible.js';
-import { evaluateMoves, sampleWorld, playOut } from '../src/domain/analysis/evaluate.js';
+import { evaluateMoves, sampleWorld, playOut, inferVoids } from '../src/domain/analysis/evaluate.js';
 
 /** Deal and let bots play until seat 0 must play (optionally after some tricks). */
 function tableAtYourTurn(mode, seed, skipTurns = 0) {
@@ -79,4 +79,53 @@ test('evaluateMoves finds the obvious winner: last to play, holding the only win
   const ev = evaluateMoves(s, 0, { rand: mulberry32(1), bot: heuristicBot, samples: 20 });
   assert.deepEqual(ev.best, { s: 'H', r: 14 });
   assert.ok(ev.moves[0].expected >= 1);
+});
+
+test('inferVoids: not following, Call Bridge must-trump, 29 trump after reveal', () => {
+  const t = (cards) => cards.map(([p, r, suit, revealed]) => ({ p, c: { r, s: suit }, revealed }));
+  const cb = inferVoids([t([[1, 5, 'H'], [2, 9, 'C'], [3, 2, 'S'], [0, 7, 'H']])], { mode: 'cb', trump: 'S' });
+  assert.deepEqual(cb[2].sort(), ['H', 'S'], 'North showed no hearts and no spades');
+  assert.deepEqual(cb[3], ['H'], 'East trumped: no hearts, may still hold spades');
+  assert.deepEqual(cb[0], []);
+  const t29 = inferVoids([t([[1, 7, 'C'], [2, 9, 'D', true], [3, 8, 'C'], [0, 10, 'C']])], { mode: '29', trump: 'H' });
+  assert.deepEqual(t29[2].sort(), ['C', 'H'], 'revealed then no trump: no hearts either');
+  const hidden = inferVoids([t([[1, 7, 'C'], [2, 9, 'D', true]])], { mode: '29', trump: null });
+  assert.deepEqual(hidden[2], ['C'], 'unknown trump: only the led suit');
+});
+
+test('evaluateMoves depends only on what you can know (hidden hands and hidden trump do not matter)', () => {
+  let checked = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    for (const mode of ['cb', '29']) {
+      const s = tableAtYourTurn(mode, seed, 2);
+      const a = evaluateMoves(s, 0, { rand: mulberry32(9), bot: heuristicBot, samples: 15 });
+      // reshuffle the other seats' cards (same sizes) and, in 29, change a trump you don't know
+      const others = [1, 2, 3], pool = shuffle(mulberry32(seed + 100), others.flatMap((p) => s.hands[p]));
+      const s2 = JSON.parse(JSON.stringify(s));
+      for (const p of others) s2.hands[p] = pool.splice(0, s.hands[p].length);
+      if (mode === '29' && knownTrump(s, 0) === null && s.trump) s2.trump = ['S', 'H', 'D', 'C'].find((x) => x !== s.trump);
+      const b = evaluateMoves(s2, 0, { rand: mulberry32(9), bot: heuristicBot, samples: 15 });
+      assert.deepEqual(b, a, `${mode} seed ${seed}`);
+      checked++;
+    }
+  }
+  assert.equal(checked, 24);
+});
+
+test('29: an illegal-card reason never reveals a hidden trump', () => {
+  let checked = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    for (let k = 0; k < 6; k++) {
+      let s;
+      try { s = tableAtYourTurn('29', seed, k); } catch { break; }
+      if (s.trumpRevealed || s.bidder === 0 || !s.trick.length) continue;
+      const L = legalMoves(s, 0);
+      for (const c of s.hands[0]) {
+        if (L.some((x) => sameCard(x, c))) continue;
+        assert.equal(illegalReason(s, 0).code, 'follow');
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 0);
 });

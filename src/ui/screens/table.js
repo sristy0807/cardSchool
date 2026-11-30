@@ -3,7 +3,7 @@
 import { SUITS, isRed, sameCard } from '../../domain/cards.js';
 import { SYM, SNAME, SEATN, fmt } from '../../domain/notation.js';
 import { callBridgeRank } from '../../application/rewards.js';
-import { dealOutcome } from '../../domain/games/game.js';
+import { dealOutcome, CALL_RANGE } from '../../domain/games/game.js';
 import { cardHTML, starsHTML } from '../components/card.js';
 import { burst, floatText, cssv, collectAnim, dealAnim } from '../components/effects.js';
 import { topbar, bindCommon } from './common.js';
@@ -95,7 +95,8 @@ export function renderTable(ui) {
   let actions = '';
   if (v.humanKind === 'call') {
     const est = v.hints.call;
-    actions = `${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<button class="${n === est ? 'primary' : 'btn'}" data-bid="${n}">${n}</button>`).join('')}<div class="hint">Your call: how many tricks will you win? Suggested: <b>${est}</b> (Aces, Kings with company, extra spades).</div>`;
+    const calls = Array.from({ length: CALL_RANGE.max - CALL_RANGE.min + 1 }, (_, i) => CALL_RANGE.min + i);
+    actions = `${calls.map((n) => `<button class="${n === est ? 'primary' : 'btn'}" data-bid="${n}">${n}</button>`).join('')}<div class="hint">Your call: how many tricks will you win? Suggested: <b>${est}</b> (Aces, Kings with company, extra spades).</div>`;
   }
   if (v.humanKind === 'bid') {
     const a = g.auction, nx = v.bidOptions[0], mx = v.hints.maxBid;
