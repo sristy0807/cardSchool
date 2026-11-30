@@ -1,8 +1,33 @@
 // CoachPort over MCP (Streamable HTTP): the browser game is an MCP client of the local coach
 // server (mcp/http.js). A minimal JSON-RPC client over fetch, so the game does not have to
-// bundle the whole MCP SDK. Speaks: initialize → notifications/initialized → tools/call "coach".
+// bundle the whole MCP SDK. Speaks: initialize → notifications/initialized → tools/call "review_move".
+// Replies are checked before the game uses them (the game shows only plain text from them).
 
 const PROTOCOL_VERSION = '2025-06-18';
+export const DEFAULT_COACH_URL = 'http://127.0.0.1:3333/mcp';
+
+/**
+ * The coach address from the page's ?coach= parameter. Only a server on this computer is
+ * accepted (127.0.0.1 or localhost), so a link can never send your game to someone else.
+ */
+export function coachUrlFrom(search, fallback = DEFAULT_COACH_URL) {
+  const raw = new URLSearchParams(search || '').get('coach');
+  if (!raw) return fallback;
+  try {
+    const u = new URL(raw);
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && !u.username && !u.password) return u.href;
+  } catch (e) { /* not a URL */ }
+  return fallback;
+}
+
+const VERDICTS = ['good', 'ok', 'mistake'], KINDS = ['call', 'bid', 'trump', 'play'];
+/** A review must look like one: known kind and verdict, short plain text. */
+export function checkReview(r) {
+  if (!r || typeof r !== 'object' || !KINDS.includes(r.kind) || !VERDICTS.includes(r.verdict) || typeof r.text !== 'string' || r.text.length > 400) {
+    throw new Error('the coach sent an unexpected reply');
+  }
+  return { kind: r.kind, verdict: r.verdict, text: r.text, loss: typeof r.loss === 'number' ? r.loss : undefined };
+}
 
 /**
  * @param {{url: string, fetch?: typeof fetch, timeoutMs?: number}} o
@@ -51,13 +76,12 @@ export function createMcpCoachClient({ url, fetch: f = (...a) => globalThis.fetc
   return {
     available: true,
     url,
-    /** @param {object} position public position @returns {Promise<object>} advice */
-    async ask(position) {
+    /** @param {object} position public position before the decision @param {object} decision @returns {Promise<object>} review */
+    async review(position, decision) {
       await init();
-      const r = await request('tools/call', { name: 'coach', arguments: { position } });
-      const payload = r.structuredContent || JSON.parse(r.content[0].text);
-      if (r.isError) throw new Error((payload && payload.error) || 'coach could not advise');
-      return payload;
+      const r = await request('tools/call', { name: 'review_move', arguments: { position, decision } });
+      if (r.isError) throw new Error('the coach could not review this move');
+      return checkReview(r.structuredContent || JSON.parse(r.content[0].text));
     },
   };
 }

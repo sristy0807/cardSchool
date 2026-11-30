@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the released-version check
       - uses: actions/setup-node@v4
         if: hashFiles('package.json') != ''
         with:
@@ -25,4 +27,6 @@ jobs:
       - run: npm test
         if: hashFiles('package.json') != ''
       - run: npm run check:build
+        if: hashFiles('package.json') != ''
+      - run: node .github/scripts/check-version.mjs
         if: hashFiles('package.json') != ''

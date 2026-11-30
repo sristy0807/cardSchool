@@ -19,4 +19,4 @@ export function createMemoryMoveLog(limit = 500) {
 }
 
 /** @type {import('../application/ports.js').CoachPort} */
-export const nullCoach = { available: false, ask: async () => null };
+export const nullCoach = { available: false, review: async () => null };

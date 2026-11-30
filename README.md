@@ -24,7 +24,7 @@ Learn to play cards from zero: a browser game that teaches step by step, then le
 | Mode | What you get |
 |---|---|
 | **Without coach** | The game as always. Works anywhere, offline |
-| **With coach** | On each of your turns the coach suggests your call, bid, trump or best card (highlighted) with a short reason. The coach is the Card School MCP server running on your computer |
+| **With coach** | You play as usual, with no hints. After each decision (call, bid, trump, card) the coach reviews it: good, okay or mistake, what would have been better, and why. At the end of each deal it sums up your call and your biggest mistakes. The coach is the Card School MCP server running on your computer |
 
 To play with the coach:
 
@@ -48,7 +48,7 @@ The version is shown on the home screen and in Settings (e.g. `Version 1.3.0`). 
 
 ## AI agents (MCP server)
 
-`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 15 tools (play, legal moves, move evaluation by simulation, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp` (stdio, e.g. for Claude Desktop) or `npm run coach` (HTTP, used by the website's coach mode). Normal mode never reveals hidden cards; `CARDSCHOOL_MCP_ANALYSIS=1` enables repeatable seeded deals for testing. See [docs/MCP.md](docs/MCP.md).
+`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 16 tools (play, legal moves, move evaluation by simulation, move reviews, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp` (stdio, e.g. for Claude Desktop) or `npm run coach` (HTTP, used by the website's coach mode). Normal mode never reveals hidden cards; `CARDSCHOOL_MCP_ANALYSIS=1` enables repeatable seeded deals for testing. See [docs/MCP.md](docs/MCP.md).
 
 ## Architecture
 
@@ -66,10 +66,10 @@ src/
 │  ├─ analysis/position.js  public positions (what one seat knows) for the coach
 │  └─ bots/           Strategy interface + the heuristic computer players
 ├─ application/   use cases + ports
-│  ├─ ports.js        Storage · Scheduler · TablePresenter · Narrator · MoveLog · Coach (stub)
+│  ├─ ports.js        Storage · Scheduler · TablePresenter · Narrator · MoveLog · Coach
 │  ├─ gameSession.js  turn loop: bots, pauses, effects, saving
 │  ├─ tableService.js games for AI agents (GameSession with headless ports)
-│  ├─ coach.js        coach advice from a public position
+│  ├─ coach.js        coach: reviews your decisions and each deal
 │  ├─ quiz.js         question generators (return data, not HTML)
 │  ├─ progress.js, saves.js, rewards.js
 ├─ adapters/      localStorage, Web Audio sounds, music (Jukebox), timers, move log, MCP server, coach client

@@ -52,7 +52,7 @@ export function renderHome(ui) {
       </div>
       <div class="menubtns">
         <div class="seg modes" data-since="1.3" role="group" aria-label="Game mode"><button data-gmode="solo" aria-pressed="${!data.coach}">Without coach</button><button data-gmode="coach" aria-pressed="${!!data.coach}">With coach</button></div>
-        ${data.coach ? '<p class="modenote" data-since="1.3">The coach runs on your computer (<code>npm run coach</code>) and suggests a move on each of your turns.</p>' : ''}
+        ${data.coach ? '<p class="modenote" data-since="1.3">The coach runs on your computer (<code>npm run coach</code>). You play; after each call, bid or card it tells you how good it was and what would have been better.</p>' : ''}
         ${primary}
         <div class="quick">${q(8, 'cb', 'Call Bridge', 'S')}${q(10, '29', '29', 'H')}</div>
         <button class="mbtn" id="levels">${pro ? 'Lessons' : 'Levels'}<small>${done} of ${levels.length} cleared</small></button>

@@ -7,29 +7,30 @@ import { RuleError, newGame } from '../games/game.js';
 import { knownTrump } from '../games/visible.js';
 
 /**
- * Completed tricks of one round, from a list of {round, action} entries (a move log),
- * with who asked to reveal trump just before playing.
+ * Completed tricks of one round, from a list of {round, action} entries (a move log), with who
+ * asked to reveal trump just before playing. Tricks are split where the game cleared them
+ * (CLEAR_TRICK). If the list does not start at the deal (e.g. a game resumed from a save), the
+ * tricks of that round are unknown and none are returned, rather than wrongly grouped ones.
  * @returns {{p: number, c: object, revealed: boolean}[][]}
  */
 export function roundTricks(entries, round) {
-  const tricks = [], askedReveal = new Set();
-  let cur = [];
+  let tricks = null, cur = [];
+  const askedReveal = new Set();
   for (const { round: r, action: a } of entries) {
     if (r !== round) continue;
-    if (a.type === 'START_DEAL' || a.type === 'NEXT_ROUND') { cur = []; tricks.length = 0; askedReveal.clear(); }
+    if (a.type === 'START_DEAL' || a.type === 'NEXT_ROUND') { tricks = []; cur = []; askedReveal.clear(); continue; }
+    if (!tricks) continue; // round seen from the middle: unreliable
     if (a.type === 'REVEAL') askedReveal.add(a.seat);
-    if (a.type === 'PLAY') {
-      cur.push({ p: a.seat, c: { s: a.card.s, r: a.card.r }, revealed: askedReveal.delete(a.seat) });
-      if (cur.length === 4) { tricks.push(cur); cur = []; }
-    }
+    else if (a.type === 'PLAY') cur.push({ p: a.seat, c: { s: a.card.s, r: a.card.r }, revealed: askedReveal.delete(a.seat) });
+    else if (a.type === 'CLEAR_TRICK') { if (cur.length === 4) tricks.push(cur); cur = []; }
   }
-  return tricks;
+  return tricks || [];
 }
 
 /**
  * What `seat` knows right now. Contains no hidden information.
  * `played` (cards already played this round) is always complete; `tricks` (who played what, used
- * to deduce voids) may be partial, e.g. after resuming a saved game.
+ * to deduce voids) is empty when unknown, e.g. after resuming a saved game in the middle of a deal.
  * @param {object} s  full state
  * @param {number} seat
  * @param {{p: number, c: object, revealed?: boolean}[][]} tricks  this round's completed tricks (public)
@@ -77,6 +78,7 @@ export function stateFromPosition(pos) {
   const trickCards = tricks.flat().map((t) => t.c);
   const played = Array.isArray(pos.played) ? pos.played : trickCards; // older clients: only tricks
   if (!trickCards.every((c) => played.some((x) => sameCard(x, c)))) throw bad('a card in tricks is missing from played');
+  for (const t of tricks) if (t.length !== 4 || new Set(t.map((x) => x.p)).size !== 4) throw bad('each completed trick has one card from each of the 4 seats');
   const seen = [...hand, ...trick.map((t) => t.c), ...played];
   for (const c of seen) if (!isInDeck(c, rank)) throw bad('card not in this deck', { card: c });
   if (new Set(seen.map((c) => c.s + c.r)).size !== seen.length) throw bad('a card appears twice');

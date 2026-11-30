@@ -32,9 +32,11 @@
  */
 
 /**
- * @typedef {object} CoachPort  AI coach (P3). Stub in P0.
+ * @typedef {object} CoachPort  The coach (coach mode): reviews a decision you made.
  * @property {boolean} available
- * @property {(request: object) => Promise<object|null>} ask
+ * @property {(position: object, decision: object) => Promise<object>} review
+ *   position: public position just before the decision; resolves to a review
+ *   {kind, verdict: 'good'|'ok'|'mistake', text, better?, loss?}
  */
 
 /** @typedef {() => number} RandPort  returns [0, 1) */

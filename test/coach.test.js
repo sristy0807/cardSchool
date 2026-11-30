@@ -9,13 +9,13 @@ import { shuffle, mulberry32 } from '../src/domain/random.js';
 import { heuristicBot } from '../src/domain/bots/heuristic.js';
 import { evaluateMoves, inferVoids } from '../src/domain/analysis/evaluate.js';
 import { publicPosition, stateFromPosition, roundTricks } from '../src/domain/analysis/position.js';
-import { adviseFromPosition } from '../src/application/coach.js';
+import { reviewDecision, dealReview } from '../src/application/coach.js';
 import { createGameSession } from '../src/application/gameSession.js';
 import { createProgress } from '../src/application/progress.js';
 import { createSaves } from '../src/application/saves.js';
 import { createMemoryStore } from '../src/adapters/localStore.js';
 import { instantScheduler } from '../src/adapters/system.js';
-import { createMcpCoachClient } from '../src/adapters/mcpCoachClient.js';
+import { createMcpCoachClient, coachUrlFrom, checkReview } from '../src/adapters/mcpCoachClient.js';
 import { narrator } from '../src/ui/narrator.js';
 import { startCoachServer } from '../mcp/http.js';
 
@@ -76,12 +76,15 @@ test('roundTricks: this round only, completed tricks, with who asked to reveal t
     { round: 2, action: play(2, 'S', 11) },
     { round: 2, action: play(3, 'C', 9) },
     { round: 2, action: play(0, 'C', 10) },
+    { round: 2, action: { type: 'RESOLVE_TRICK' } },
+    { round: 2, action: { type: 'CLEAR_TRICK' } },
     { round: 2, action: play(0, 'D', 8) }, // next trick, not complete
-  ].map((e) => e);
+  ];
   const t = roundTricks(log, 2);
   assert.equal(t.length, 1, 'only the completed trick of round 2');
   assert.deepEqual(t[0].map((x) => x.p), [1, 2, 3, 0]);
   assert.deepEqual(t[0].map((x) => x.revealed), [false, true, false, false]);
+  assert.deepEqual(roundTricks(log.slice(3), 2), [], 'without the deal start (resumed game) no tricks are guessed');
 });
 
 test('positions are validated: duplicates, sizes, turn, deck', () => {
@@ -98,23 +101,63 @@ test('positions are validated: duplicates, sizes, turn, deck', () => {
   assert.match(why({ ...pos, hand: [{ s: 'H', r: 2 }], handSizes: [1, 0, 0, 0], mode: '29' }), /not in this deck/);
 });
 
-// ---------- application: advice ----------
+// ---------- application: reviews ----------
 
-test('advice for every decision: call, bid or pass, trump, card', () => {
-  const opts = { bot: heuristicBot, rand: mulberry32(1), samples: 20 };
-  const call = adviseFromPosition({ mode: 'cb', phase: 'bid', seat: 0, hand: deck52().filter((c) => c.s === 'S') }, opts);
-  assert.equal(call.kind, 'call');
-  assert.ok(call.call >= 1 && call.call <= 8);
-  const weak = adviseFromPosition({ mode: '29', phase: 'bid', seat: 0, hand: [{ s: 'H', r: 7 }, { s: 'C', r: 8 }, { s: 'D', r: 7 }, { s: 'S', r: 8 }], auction: { high: 15 } }, opts);
-  assert.equal(weak.bid, 'pass');
-  const strong = adviseFromPosition({ mode: '29', phase: 'bid', seat: 0, hand: [{ s: 'H', r: 11 }, { s: 'H', r: 9 }, { s: 'H', r: 14 }, { s: 'H', r: 10 }], auction: { high: 17 } }, opts);
-  assert.equal(strong.bid, 18);
-  assert.equal(adviseFromPosition({ mode: '29', phase: 'trump', seat: 0, hand: [{ s: 'D', r: 11 }, { s: 'D', r: 9 }, { s: 'C', r: 7 }, { s: 'S', r: 8 }] }, opts).suit, 'D');
-  const { s, log } = playUntilYourTurn('cb', 6, 2);
-  const play = adviseFromPosition(publicPosition(s, 0, roundTricks(log, s.round)), opts);
-  assert.equal(play.kind, 'play');
-  assert.ok(s.hands[0].some((c) => c.s === play.best.s && c.r === play.best.r));
-  assert.match(play.text, /^Play /);
+const opts = { bot: heuristicBot, rand: mulberry32(1), samples: 30 };
+const H = (...cs) => cs.map(([r, su]) => ({ r, s: su }));
+
+test('call reviews: sensible, close, too high, too low', () => {
+  const pos = { mode: 'cb', phase: 'bid', seat: 0, hand: deck52().filter((c) => c.s === 'S') };
+  const est = reviewDecision(pos, { kind: 'call', tricks: 8 }, opts).better;
+  assert.equal(reviewDecision(pos, { kind: 'call', tricks: est }, opts).verdict, 'good');
+  assert.equal(reviewDecision(pos, { kind: 'call', tricks: est - 1 }, opts).verdict, 'ok');
+  const low = reviewDecision(pos, { kind: 'call', tricks: Math.max(1, est - 3) }, opts);
+  assert.equal(low.verdict, 'mistake');
+  assert.match(low.text, /Too low/);
+  const weak = { ...pos, hand: H([2, 'H'], [3, 'H'], [4, 'D'], [5, 'D'], [6, 'C'], [7, 'C'], [2, 'S'], [3, 'C'], [4, 'H'], [5, 'C'], [6, 'D'], [7, 'H'], [8, 'D']) };
+  const high = reviewDecision(weak, { kind: 'call', tricks: 6 }, opts);
+  assert.equal(high.verdict, 'mistake');
+  assert.match(high.text, /Too high/);
+});
+
+test('29 bid and trump reviews', () => {
+  const weak = { mode: '29', phase: 'bid', seat: 0, hand: H([7, 'H'], [8, 'C'], [7, 'D'], [8, 'S']), auction: { high: 15 } };
+  assert.equal(reviewDecision(weak, { kind: 'bid', bid: 'pass' }, opts).verdict, 'good');
+  assert.equal(reviewDecision(weak, { kind: 'bid', bid: 16 }, opts).verdict, 'mistake');
+  const strong = { ...weak, hand: H([11, 'H'], [9, 'H'], [14, 'H'], [10, 'H']), auction: { high: 16 } };
+  assert.equal(reviewDecision(strong, { kind: 'bid', bid: 17 }, opts).verdict, 'good');
+  const pass = reviewDecision(strong, { kind: 'bid', bid: 'pass' }, opts);
+  assert.equal(pass.verdict, 'mistake');
+  assert.match(pass.text, /could have bid 17/);
+  const t = { mode: '29', phase: 'trump', seat: 0, hand: H([11, 'D'], [9, 'D'], [7, 'C'], [8, 'S']) };
+  assert.equal(reviewDecision(t, { kind: 'trump', suit: 'D' }, opts).verdict, 'good');
+  const wrong = reviewDecision(t, { kind: 'trump', suit: 'C' }, opts);
+  assert.equal(wrong.verdict, 'mistake');
+  assert.equal(wrong.better, 'D');
+});
+
+test('card reviews: the best card is "good", a clearly worse one is a mistake with a reason', () => {
+  // you play last; West led K♥, North 2♥, East 3♥; you hold A♥ (wins) and 4♥ (loses)
+  const pos = { mode: 'cb', phase: 'play', seat: 0, hand: H([14, 'H'], [4, 'H']), handSizes: [2, 1, 1, 1],
+    trick: [{ p: 1, c: { s: 'H', r: 13 } }, { p: 2, c: { s: 'H', r: 2 } }, { p: 3, c: { s: 'H', r: 3 } }],
+    played: deck52().filter((c) => !['H14', 'H4', 'H13', 'H2', 'H3', 'C2', 'C3', 'C5'].includes(c.s + c.r)), tricks: [], tricksWon: [0, 0, 0, 0] };
+  const good = reviewDecision(pos, { kind: 'play', card: { s: 'H', r: 14 } }, opts);
+  assert.equal(good.verdict, 'good');
+  const bad = reviewDecision(pos, { kind: 'play', card: { s: 'H', r: 4 } }, opts);
+  assert.equal(bad.verdict, 'mistake');
+  assert.deepEqual(bad.better, { s: 'H', r: 14 });
+  assert.match(bad.text, /wins this trick/);
+  assert.throws(() => reviewDecision(pos, { kind: 'play', card: { s: 'S', r: 2 } }, opts), /bad_decision/);
+  assert.throws(() => reviewDecision(pos, { kind: 'call', tricks: 3 }, opts), /bad_decision/);
+});
+
+test('deal review: call result, tally, worst mistakes', () => {
+  const s = { mode: 'cb', bids: [4, 2, 3, 3], tricksWon: [3, 3, 4, 3] };
+  const r = (verdict, loss, text) => ({ decision: { kind: 'play' }, review: { verdict, loss, text } });
+  const d = dealReview([r('good', 0, 'a'), r('mistake', 0.9, 'big'), r('mistake', 1.4, 'bigger'), r('ok', 0.3, 'c')], s);
+  assert.deepEqual(d.counts, { good: 1, ok: 1, mistake: 2 });
+  assert.equal(d.lines[0], 'You called 4 and won 3: missed by 1.');
+  assert.deepEqual(d.lines.slice(1), ['bigger', 'big']);
 });
 
 // ---------- session in coach mode ----------
@@ -140,48 +183,104 @@ test('without coach, the session is unchanged (no coach state)', async () => {
   assert.equal(s.view().coach, null);
 });
 
-test('coach mode: advice arrives on your turn, only public info is sent, stale advice is dropped', async () => {
-  const asked = [];
-  const coach = { available: true, ask: async (pos) => { asked.push(pos); await tick(); return adviseFromPosition(pos, { bot: heuristicBot, rand: mulberry32(1), samples: 10 }); } };
-  const { s } = session(coach);
+const reviewer = (log = []) => ({ available: true, review: async (pos, d) => { log.push({ pos, d }); await tick(); return reviewDecision(pos, d, { bot: heuristicBot, rand: mulberry32(1), samples: 10 }); } });
+
+test('coach mode: no advice before you act; your decision is reviewed afterwards from the position before it', async () => {
+  const log = [];
+  const { s } = session(reviewer(log));
   await s.start();
-  assert.equal(s.view().coach.status, 'loading');
+  assert.equal(s.view().coach.last, null, 'nothing before your first decision');
+  const handBefore = s.view().state.hands[0].length;
+  await s.call(3);
+  assert.equal(log[0].d.kind, 'call');
+  assert.equal(log[0].pos.phase, 'bid', 'reviewed from the position before the call');
+  assert.equal(log[0].pos.hand.length, handBefore);
   await tick(); await tick();
-  assert.equal(s.view().coach.status, 'ready');
-  assert.equal(s.view().coach.advice.kind, 'call');
-  assert.equal('hands' in asked[0], false);
-  // act before the next advice arrives: the old request must not overwrite the new turn
-  await s.call(s.view().coach.advice.call);
-  const pendingTurn = s.view().coach.status;
-  assert.ok(['loading', 'idle'].includes(pendingTurn));
-  await tick(); await tick(); await tick();
+  assert.equal(s.view().coach.last.status, 'ready');
+  assert.ok(['good', 'ok', 'mistake'].includes(s.view().coach.last.review.verdict));
   const v = s.view();
-  if (v.myTurn) { assert.equal(v.coach.status, 'ready'); assert.equal(v.coach.advice.kind, 'play'); }
-  for (const pos of asked) assert.equal(JSON.stringify(pos).includes('"hands"'), false);
+  if (v.myTurn) {
+    const i = v.state.hands[0].findIndex((c) => v.legal.some((x) => x.s === c.s && x.r === c.r));
+    await s.play(i);
+    assert.equal(log.at(-1).d.kind, 'play');
+    assert.equal(log.at(-1).pos.hand.length, v.state.hands[0].length, 'card still in hand in the reviewed position');
+  }
+  for (const { pos } of log) assert.equal(JSON.stringify(pos).includes('"hands"'), false);
+});
+
+test('coach mode: a whole deal ends with the coach\'s review in the summary', async () => {
+  const { s } = session(reviewer(), 21);
+  await s.start();
+  for (let n = 0; n < 40 && s.view().state.phase !== 'summary'; n++) {
+    const v = s.view();
+    if (v.humanKind === 'call') await s.call(2);
+    else if (v.myTurn) await s.play(v.state.hands[0].findIndex((c) => v.legal.some((x) => x.s === c.s && x.r === c.r)));
+    await tick();
+  }
+  for (let k = 0; k < 20 && s.view().coach.pending; k++) await tick();
+  const sum = s.view().coach.summary;
+  assert.ok(sum, 'summary present');
+  assert.match(sum.lines[0], /^You called 2 and won \d+/);
+  assert.equal(sum.counts.good + sum.counts.ok + sum.counts.mistake, 14, '1 call + 13 cards reviewed');
 });
 
 test('coach offline: status says so, the game goes on, retry works', async () => {
   let up = false;
-  const coach = { available: true, ask: async (pos) => { if (!up) throw new Error('fetch failed'); return adviseFromPosition(pos, { bot: heuristicBot, rand: mulberry32(1), samples: 10 }); } };
+  const coach = { available: true, review: async (pos, d) => { if (!up) throw new Error('fetch failed'); return reviewDecision(pos, d, { bot: heuristicBot, rand: mulberry32(1), samples: 10 }); } };
   const { s } = session(coach);
-  await s.start(); await tick();
-  assert.equal(s.view().coach.status, 'offline');
-  assert.equal(s.view().humanKind, 'call', 'you can still play');
+  await s.start();
+  await s.call(3); await tick();
+  assert.equal(s.view().coach.offline, true);
   up = true;
-  s.retryCoach(); await tick();
-  assert.equal(s.view().coach.status, 'ready');
+  s.retryCoach(); await tick(); await tick();
+  assert.equal(s.view().coach.offline, false);
+  assert.equal(s.view().coach.last.status === 'ready' || s.view().coach.last.status === 'loading', true);
+});
+
+test('resumed mid-trick: no wrongly grouped tricks are sent (no false voids)', async () => {
+  const storage = createMemoryStore();
+  const saves = createSaves({ storage, now: () => 0, levelCount: 10 });
+  const mk = (restore, coach) => createGameSession({
+    level: { id: 8, mode: 'cb' }, rand: mulberry32(5), scheduler: instantScheduler, narrator,
+    presenter: { render() {}, events() {}, effect: () => 0 }, saves, progress: createProgress({ storage, levelCount: 10 }),
+    moveLog: { record() {} }, now: () => 0, bots: [null, heuristicBot, heuristicBot, heuristicBot], restore, coach,
+  });
+  let first = null;
+  for (let seed = 1; seed < 40 && !first; seed++) {
+    const a = mk(undefined, null);
+    await a.start(); await a.call(2);
+    for (let n = 0; n < 4; n++) {
+      const v = a.view();
+      if (v.state.trick.length > 0 && v.myTurn) { first = saves.load(); break; }
+      if (v.myTurn) await a.play(v.state.hands[0].findIndex((c) => v.legal.some((x) => x.s === c.s && x.r === c.r)));
+    }
+  }
+  assert.ok(first, 'found a save in the middle of a trick');
+  const log = [];
+  const b = mk(first, reviewer(log));
+  await b.resume();
+  for (let n = 0; n < 6; n++) {
+    const v = b.view();
+    if (!v.myTurn) break;
+    await b.play(v.state.hands[0].findIndex((c) => v.legal.some((x) => x.s === c.s && x.r === c.r)));
+  }
+  assert.ok(log.length >= 2);
+  for (const { pos } of log) assert.deepEqual(pos.tricks, [], 'round started before the resume: tricks unknown, none sent');
+  for (const { pos } of log) assert.doesNotThrow(() => stateFromPosition(pos));
 });
 
 // ---------- MCP over HTTP ----------
 
-test('browser client ↔ coach server over HTTP: advice for a real position', async () => {
+test('browser client ↔ coach server over HTTP: review of a real decision', async () => {
   const http = await startCoachServer({ port: 0 });
   try {
     const client = createMcpCoachClient({ url: `http://127.0.0.1:${http.address().port}/mcp` });
     const { s, log } = playUntilYourTurn('29', 4, 2);
-    const advice = await client.ask(publicPosition(s, 0, roundTricks(log, s.round)));
-    assert.ok(['bid', 'trump', 'play'].includes(advice.kind));
-    assert.ok(advice.text.length > 5);
+    const pos = publicPosition(s, 0, roundTricks(log, s.round));
+    const decision = s.phase === 'bid' ? { kind: 'bid', bid: 'pass' } : s.phase === 'trump' ? { kind: 'trump', suit: 'H' } : { kind: 'play', card: s.hands[0][0] };
+    let review;
+    try { review = await client.review(pos, decision); } catch (e) { if (decision.kind !== 'play') throw e; }
+    if (review) { assert.ok(['good', 'ok', 'mistake'].includes(review.verdict)); assert.ok(review.text.length > 5); }
   } finally { http.close(); }
 });
 
@@ -217,9 +316,45 @@ test('client: reads event-stream replies and recovers after the server comes bac
     const m = JSON.parse(body);
     if (m.method === 'initialize') return sse({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'x', version: '1' } } });
     if (!m.id) return new Response(null, { status: 202 });
-    return sse({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{"kind":"call","call":3,"text":"Call 3."}' }] } });
+    return sse({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{"kind":"call","verdict":"good","text":"Sensible call."}' }] } });
   };
   const c = createMcpCoachClient({ url: 'http://x/mcp', fetch: fakeFetch });
-  await assert.rejects(c.ask({}), /fetch failed/);
-  assert.deepEqual(await c.ask({}), { kind: 'call', call: 3, text: 'Call 3.' });
+  await assert.rejects(c.review({}, {}), /fetch failed/);
+  assert.deepEqual(await c.review({}, {}), { kind: 'call', verdict: 'good', text: 'Sensible call.', loss: undefined });
+});
+
+test('client: the coach address must be on this computer; replies must look like reviews', () => {
+  assert.equal(coachUrlFrom('?coach=http://127.0.0.1:4000/mcp'), 'http://127.0.0.1:4000/mcp');
+  assert.equal(coachUrlFrom('?coach=http://localhost:5000/mcp'), 'http://localhost:5000/mcp');
+  for (const bad of ['?coach=https://evil.example/mcp', '?coach=http://127.0.0.1.evil.example/mcp', '?coach=http://user:pw@127.0.0.1/mcp', '?coach=javascript:alert(1)', '?coach=//evil.example']) {
+    assert.equal(coachUrlFrom(bad), 'http://127.0.0.1:3333/mcp', bad);
+  }
+  assert.equal(coachUrlFrom(''), 'http://127.0.0.1:3333/mcp');
+  assert.throws(() => checkReview({ kind: 'play', verdict: 'great', text: 'x' }));
+  assert.throws(() => checkReview({ kind: 'play', verdict: 'good', text: 'x'.repeat(401) }));
+  assert.throws(() => checkReview({ kind: 'play', verdict: 'good', text: 42 }));
+  assert.deepEqual(checkReview({ kind: 'play', verdict: 'ok', text: '<b>x</b>', extra: 'dropped' }), { kind: 'play', verdict: 'ok', text: '<b>x</b>', loss: undefined });
+});
+
+test('coach server over HTTP offers only review_move, caps samples, limits load, answers 413', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const http = await startCoachServer({ port: 0 });
+  const url = `http://127.0.0.1:${http.address().port}/mcp`;
+  try {
+    const client = new Client({ name: 't', version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+    const tools = (await client.listTools()).tools;
+    assert.deepEqual(tools.map((t) => t.name), ['review_move']);
+    assert.equal(tools[0].inputSchema.properties.samples.maximum, 200);
+    await client.close();
+    const big = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ x: 'y'.repeat(300 * 1024) }) });
+    assert.equal(big.status, 413);
+    // many slow requests at once: the extras are refused (503), the server stays up
+    const slow = (i) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: i, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '0' } } }) }).then((r) => r.status);
+    const statuses = await Promise.all(Array.from({ length: 12 }, (_, i) => slow(i)));
+    assert.ok(statuses.every((st) => st === 200 || st === 503), statuses.join(','));
+    assert.equal((await fetch(url, { method: 'OPTIONS', headers: { origin: 'null' } })).status, 204, 'still answering');
+  } finally { http.close(); }
 });

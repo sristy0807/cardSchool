@@ -7,7 +7,7 @@ import { pending, isLegal, illegalReason, RuleError } from '../domain/games/game
 import { visibleState, knownTrump } from '../domain/games/visible.js';
 import { evaluateMoves, inferVoids } from '../domain/analysis/evaluate.js';
 import { roundTricks } from '../domain/analysis/position.js';
-import { adviseFromPosition } from './coach.js';
+import { reviewDecision } from './coach.js';
 import { mulberry32 } from '../domain/random.js';
 
 const SEAT = 0;
@@ -136,10 +136,10 @@ export function createTableService({ bot, random, now, maxGames = 20, allowSeeds
       return [...games.values()].map((g) => ({ gameId: g.gameId, mode: g.mode, phase: g.session.view().state.phase, ...(allowSeeds ? { seed: g.seed } : {}) }));
     },
 
-    /** Coach advice for a public position sent by a client (e.g. the website in coach mode).
-     *  Stateless: uses only the position; no game on this server is involved. */
-    advise(position, { samples = 200, seed = 1 } = {}) {
-      return adviseFromPosition(position, { bot, rand: mulberry32(seed), samples });
+    /** Coach review of a decision a client made, from the public position just before it
+     *  (the website in coach mode). Stateless: no game on this server is involved. */
+    review(position, decision, { samples = 120, seed = 1 } = {}) {
+      return reviewDecision(position, decision, { bot, rand: mulberry32(seed), samples });
     },
 
     /** True in analysis mode (seeds accepted and returned). */

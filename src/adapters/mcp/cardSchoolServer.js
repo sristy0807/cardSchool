@@ -22,6 +22,7 @@ after a deal ends use next_round until the level is done. Bots move automaticall
 and every action returns the events that happened plus your updated table.
 Cards are {"s":"S|H|D|C","r":2-14} (11 J, 12 Q, 13 K, 14 A) or short text like "QH", "10S", "AS".
 You only ever see your own hand. Use evaluate_move to compare your legal cards by simulation.`;
+const COACH_INSTRUCTIONS = 'Card School coach: review_move reviews a decision the player already made, from the public position before it.';
 const ANALYSIS_NOTE = '\nThis server runs in ANALYSIS mode: new_deal accepts and returns seeds, so deals can be repeated (not fair play).';
 const RESOURCE_NOT_FOUND = -32002; // MCP error code for an unknown resource
 
@@ -37,6 +38,31 @@ const CARD = z.union([
   return { s, r: RANKS[r] || +r };
 }).describe('a card: {"s":"H","r":12} or "QH"');
 const GAME_ID = z.string().describe('id returned by new_deal, e.g. "g1"');
+const POSITION = z.object({
+  mode: z.enum(['cb', '29', 'practice']),
+  phase: z.enum(['bid', 'trump', 'play']),
+  seat: z.number().int().min(0).max(3).default(0),
+  hand: z.array(CARD).max(13),
+  handSizes: z.array(z.number().int().min(0).max(13)).length(4).optional(),
+  trick: z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD })).max(3).optional(),
+  played: z.array(CARD).max(52).optional().describe('cards already played this round (public)'),
+  tricks: z.array(z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD, revealed: z.boolean().optional() })).length(4)).max(12).optional(),
+  trump: SUIT.nullable().optional(),
+  trumpRevealed: z.boolean().optional(),
+  trumpHidden: z.boolean().optional().describe('29: a trump was chosen but is not revealed (and you are not the bidder)'),
+  mustTrump: z.boolean().optional().describe('29: you asked to reveal trump in this trick'),
+  bidder: z.number().int().min(0).max(3).nullable().optional(),
+  bidValue: z.number().int().nullable().optional(),
+  tricksWon: z.array(z.number().int()).length(4).optional(),
+  teamPoints: z.array(z.number().int()).length(2).optional(),
+  auction: z.object({ high: z.number().int() }).passthrough().optional(),
+}).passthrough();
+const DECISION = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('call'), tricks: z.number().int() }),
+  z.object({ kind: z.literal('bid'), bid: z.union([z.number().int(), z.literal('pass')]) }),
+  z.object({ kind: z.literal('trump'), suit: SUIT }),
+  z.object({ kind: z.literal('play'), card: CARD }),
+]);
 
 /** Add a readable label ("Q♥") to every card in a result (one text-style selector). */
 function label(x) {
@@ -72,14 +98,29 @@ function checkCards(cards, mode, what) {
 }
 
 /**
- * @param {{service: ReturnType<import('../../application/tableService.js').createTableService>, levels: object[]}} deps
+ * @param {object} deps
+ * @param {ReturnType<import('../../application/tableService.js').createTableService>} deps.service
+ * @param {object[]} [deps.levels]  lesson resources (full toolset)
+ * @param {'all'|'coach'} [deps.toolset]  'coach': only review_move (what the website needs; used over HTTP)
+ * @param {number} [deps.maxSamples]  cap for simulation samples (keeps the server responsive)
  * @returns {McpServer}
  */
-export function createCardSchoolServer({ service, levels }) {
-  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS + (service.allowSeeds ? ANALYSIS_NOTE : '') });
+export function createCardSchoolServer({ service, levels = [], toolset = 'all', maxSamples = 500 }) {
+  const server = new McpServer(SERVER_INFO, { instructions: toolset === 'coach' ? COACH_INSTRUCTIONS : INSTRUCTIONS + (service.allowSeeds ? ANALYSIS_NOTE : '') });
+  const readOnly = { readOnlyHint: true };
+  // the coach: reviews a decision after it was made (used by the website in coach mode)
+  server.registerTool('review_move', {
+    description: 'Coach review of a decision the player already made: a Call Bridge call, a 29 bid or pass, a trump choice, or a card. ' +
+      'Send the public position from just before the decision (only what the player could see: hand, current trick, cards played this round, ' +
+      'this round\'s tricks, hand sizes, trump if known) and the decision. Returns a verdict (good / ok / mistake), a short reason, and what was better.',
+    inputSchema: { position: POSITION, decision: DECISION, samples: z.number().int().min(10).max(maxSamples).optional(), seed: z.number().int().optional().describe('seed of the simulation only') },
+    annotations: readOnly,
+  }, safe(({ position, decision, samples, seed }) => service.review(position, decision, { samples, seed })));
+
+  if (toolset === 'coach') return server;
+
   const tool = (name, description, inputSchema, fn, annotations = {}) =>
     server.registerTool(name, { description, inputSchema, annotations }, safe(fn));
-  const readOnly = { readOnlyHint: true };
 
   // ---------- playing ----------
   tool('new_deal', 'Start a new game (Call Bridge "cb", "29", or the 13-trick "practice" hand). You are seat 0.',
@@ -113,7 +154,7 @@ export function createCardSchoolServer({ service, levels }) {
   // ---------- analysis and teaching ----------
   tool('evaluate_move', 'Compare your legal cards by Monte Carlo simulation over possible hidden hands (uses only what you can know). ' +
     'Result per card: expected tricks (Call Bridge/practice) or team points (29) from now to the end of the deal. About 2 s for 200 samples.',
-    { gameId: GAME_ID, samples: z.number().int().min(10).max(500).optional(), seed: z.number().int().optional().describe('seed of the simulation only (not of the deal)') },
+    { gameId: GAME_ID, samples: z.number().int().min(10).max(maxSamples).optional(), seed: z.number().int().optional().describe('seed of the simulation only (not of the deal)') },
     ({ gameId, samples, seed }) => service.evaluate(gameId, { samples, seed }), readOnly);
   tool('explain_trick', 'Who wins a trick and why. Cards in play order (first = lead).',
     { cards: z.array(CARD).min(2).max(4), mode: z.enum(['cb', '29', 'none']).describe('"none": no trump, standard order'),
@@ -161,34 +202,6 @@ export function createCardSchoolServer({ service, levels }) {
       const plain = (t) => t.replace(/<[^>]+>/g, '');
       return { prompt: plain(q.prompt), show: q.show ? q.show.cards : undefined, choices: q.choices.map(({ ok: right, ...c }) => ({ ...c, correct: right })), explain: plain(q.explain) };
     }, readOnly);
-
-  tool('coach', 'Coach advice for a position you describe (the Card School website uses this in coach mode). ' +
-    'Send only what the player can see: their hand, the current trick, the cards already played this round, this round\'s tricks (for voids), hand sizes, and the trump if known. ' +
-    'Works for Call Bridge calls, 29 bids and trump choice (hand only), and card play (simulation). Returns the move and a short reason.',
-    {
-      position: z.object({
-        mode: z.enum(['cb', '29', 'practice']),
-        phase: z.enum(['bid', 'trump', 'play']),
-        seat: z.number().int().min(0).max(3).default(0),
-        hand: z.array(CARD).max(13),
-        handSizes: z.array(z.number().int().min(0).max(13)).length(4).optional(),
-        trick: z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD })).max(3).optional(),
-        played: z.array(CARD).max(52).optional().describe('cards already played this round (public)'),
-        tricks: z.array(z.array(z.object({ p: z.number().int().min(0).max(3), c: CARD, revealed: z.boolean().optional() })).length(4)).max(12).optional(),
-        trump: SUIT.nullable().optional(),
-        trumpRevealed: z.boolean().optional(),
-        trumpHidden: z.boolean().optional().describe('29: a trump was chosen but is not revealed (and you are not the bidder)'),
-        mustTrump: z.boolean().optional().describe('29: you asked to reveal trump in this trick'),
-        bidder: z.number().int().min(0).max(3).nullable().optional(),
-        bidValue: z.number().int().nullable().optional(),
-        tricksWon: z.array(z.number().int()).length(4).optional(),
-        teamPoints: z.array(z.number().int()).length(2).optional(),
-        auction: z.object({ high: z.number().int() }).passthrough().optional(),
-      }).passthrough(),
-      samples: z.number().int().min(10).max(500).optional(),
-      seed: z.number().int().optional().describe('seed of the simulation only'),
-    },
-    ({ position, samples, seed }) => service.advise(position, { samples, seed }), readOnly);
 
   // ---------- resources ----------
   server.registerResource('lessons', 'cardschool://lessons', { description: 'All Card School lessons (index).', mimeType: 'application/json' },

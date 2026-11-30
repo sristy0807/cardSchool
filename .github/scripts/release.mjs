@@ -5,7 +5,9 @@
 // Run by .github/workflows/release.yml; `node .github/scripts/release.mjs --dry-run` to preview.
 // Lives in .github/ so it survives rollbacks (the Roll back workflow keeps .github/ as it is).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const dry = process.argv.includes('--dry-run');
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -36,7 +38,11 @@ for (const tag of versions) {
   if (!commit) { console.log(`${tag}: no commit on this branch has version ${ver}, skipped.`); continue; }
   const notes = notesFor(ver) || `Card School ${tag}`;
   if (dry) { console.log(`would release ${tag} at ${commit.slice(0, 7)}`); continue; }
-  execFileSync('gh', ['release', 'create', tag, `releases/${tag}/index.html#card-school-${tag}.html`,
-    '--target', commit, '--title', `Card School ${tag}`, '--notes', notes], { stdio: 'inherit' });
+  // attach the game exactly as it was at that commit (its archive, else its index.html)
+  let html;
+  try { html = git('show', `${commit}:releases/${tag}/index.html`); } catch { html = git('show', `${commit}:index.html`); }
+  const file = join(mkdtempSync(join(tmpdir(), 'cs-')), `card-school-${tag}.html`);
+  writeFileSync(file, html + '\n');
+  execFileSync('gh', ['release', 'create', tag, file, '--target', commit, '--title', `Card School ${tag}`, '--notes', notes], { stdio: 'inherit' });
   console.log(`released ${tag} at ${commit.slice(0, 7)}`);
 }

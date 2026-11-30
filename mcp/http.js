@@ -6,15 +6,15 @@
 //   PORT=4000 npm run coach             another port
 //   CARDSCHOOL_COACH_ORIGINS=https://example.com npm run coach   allow another website origin
 //
+// Exposes only the coach (review_move): that is all the website needs.
 // Security: listens on 127.0.0.1 only; checks the Host header (DNS rebinding protection) and the
-// Origin header (only the Card School website, local pages and file:// may call it from a browser).
-// Stateless: every request gets a fresh MCP server; games for the play tools live in one shared
-// table service, the coach tool needs no state at all.
+// Origin header (only the Card School website, local pages and file:// may call it from a browser);
+// caps simulation size and the number of requests in flight, so no page can keep it busy.
+// Stateless: every request gets a fresh MCP server; reviews need no state at all.
 import { createServer } from 'node:http';
 import { randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { LEVELS } from '../src/content/levels.js';
 import { heuristicBot } from '../src/domain/bots/heuristic.js';
 import { createTableService } from '../src/application/tableService.js';
 import { createCardSchoolServer } from '../src/adapters/mcp/cardSchoolServer.js';
@@ -22,6 +22,8 @@ import { createCardSchoolServer } from '../src/adapters/mcp/cardSchoolServer.js'
 export const DEFAULT_ORIGINS = ['https://sristy0807.github.io', 'null'];
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const MAX_BODY = 256 * 1024;
+const MAX_SAMPLES = 200; // one review takes at most about 2 s
+const MAX_ACTIVE = 4; // requests in flight; more get 503 (the game retries on your next move)
 
 /**
  * @param {{port?: number, host?: string, origins?: string[], service?: object}} [o]
@@ -30,6 +32,7 @@ const MAX_BODY = 256 * 1024;
 export async function startCoachServer({ port = 3333, host = '127.0.0.1', origins = DEFAULT_ORIGINS, service } = {}) {
   const tables = service || createTableService({ bot: heuristicBot, random: () => randomInt(2 ** 47) / 2 ** 47, now: () => Date.now() });
   const originOk = (o) => o === undefined || origins.includes(o) || LOCAL_ORIGIN.test(o);
+  let active = 0;
 
   const http = createServer(async (req, res) => {
     const origin = req.headers.origin;
@@ -52,12 +55,17 @@ export async function startCoachServer({ port = 3333, host = '127.0.0.1', origin
     }
     if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, OPTIONS', 'content-type': 'text/plain' }).end('stateless server: POST only'); return; }
 
+    if (active >= MAX_ACTIVE) { res.writeHead(503, { 'retry-after': '2', 'content-type': 'text/plain' }).end('coach is busy'); return; }
+    active++;
+    res.on('close', () => { active--; });
+
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) {
+      if (e && e.tooLarge) { res.writeHead(413, { 'content-type': 'text/plain', connection: 'close' }).end('request too large'); return; }
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
       return;
     }
-    const server = createCardSchoolServer({ service: tables, levels: LEVELS });
+    const server = createCardSchoolServer({ service: tables, toolset: 'coach', maxSamples: MAX_SAMPLES });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,
@@ -82,7 +90,10 @@ function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
-    req.on('data', (c) => { size += c.length; if (size > MAX_BODY) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { const e = new Error('body too large'); e.tooLarge = true; req.removeAllListeners('data'); req.resume(); reject(e); } else chunks.push(c);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });

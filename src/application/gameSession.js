@@ -7,6 +7,7 @@ import { shuffle, rnd } from '../domain/random.js';
 import { estimateTricks, maxBid29, bestSuit29 } from '../domain/handEval.js';
 import { publicPosition, roundTricks } from '../domain/analysis/position.js';
 import { isLevelDone, tableStars } from './rewards.js';
+import { dealReview } from './coach.js';
 
 /** Pauses (ms) between steps, as in v1.0. */
 export const TIMING = Object.freeze({ call: 600, bid: 650, trump: 800, play: 700, resolve: 650, showWinner: 1000, endDeal: 700 });
@@ -27,21 +28,20 @@ const HUMAN = 0;
  * @param {import('./ports.js').ClockPort} deps.now
  * @param {import('../domain/bots/heuristic.js').Strategy[]} deps.bots  strategy per seat (seat 0 unused)
  * @param {{state: object, notes: object}} [deps.restore]  a saved game to continue
- * @param {import('./ports.js').CoachPort | null} [deps.coach]  coach mode: advice on each of your turns
+ * @param {import('./ports.js').CoachPort | null} [deps.coach]  coach mode: each of your decisions is reviewed after you make it
  */
 export function createGameSession({ level, rand, scheduler, presenter, narrator, saves, progress, moveLog, now, bots, restore, coach = null }) {
   let state = restore ? restore.state : newGame(level.mode, { dealer: rnd(rand, 4) });
   const notes = restore ? { msg: '', explain: '', ...restore.notes } : { msg: '', explain: '' };
   let dealing = false, alive = true, running = false;
   const wait = (ms) => scheduler.wait(ms);
-  // public history of this session (coach mode needs this round's completed tricks), turn counter
+  // coach mode: public history of this session (for this round's tricks) and the reviews of this deal
   const history = [];
-  let turnNo = 0, coachState = { status: 'idle', turn: -1 };
+  let reviews = [], dealNo = 0, reviewId = 0;
 
   function dispatch(action, { render = true } = {}) {
     const r = reduce(state, action);
     state = r.state;
-    turnNo++;
     moveLog.record({ at: now(), level: level.id, round: state.round, action });
     if (coach) { const { deck, ...publicAction } = action; history.push({ round: state.round, action: publicAction }); }
     for (const e of r.events) { const n = narrator.narrate(e, state); if (n) Object.assign(notes, n); }
@@ -54,6 +54,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
   async function act(action) {
     const deals = DEALS.has(action.type);
     if (deals) dealing = true;
+    if (action.type === 'START_DEAL' || action.type === 'NEXT_ROUND') { dealNo++; reviews = []; }
     const events = dispatch(action);
     if (deals) {
       const d = events.find((e) => e.type === 'dealStarted' || e.type === 'dealt');
@@ -62,19 +63,23 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
     }
   }
 
-  /** Coach mode: ask for advice on your turn, sending only what you can see. */
-  function requestAdvice() {
-    if (!coach || !alive) return;
-    const p = pending(state);
-    if (p.seat !== HUMAN || !['call', 'bid', 'trump', 'play'].includes(p.kind)) return;
-    const turn = turnNo;
-    coachState = { status: 'loading', turn };
-    presenter.render();
-    const position = publicPosition(state, HUMAN, roundTricks(history, state.round));
-    coach.ask(position).then(
-      (advice) => { if (alive && turnNo === turn) { coachState = { status: 'ready', advice, turn }; presenter.render(); } },
-      (e) => { if (alive && turnNo === turn) { coachState = { status: 'offline', error: String((e && e.message) || e), turn }; presenter.render(); } },
+  /** Coach mode: what you can see right now (call before your decision). */
+  const positionNow = () => publicPosition(state, HUMAN, roundTricks(history, state.round));
+
+  /** Coach mode: send a decision you just made for review (from the position before it). */
+  function review(entry) {
+    const deal = dealNo;
+    entry.status = 'loading';
+    coach.review(entry.position, entry.decision).then(
+      (r) => { if (alive && deal === dealNo) { entry.status = 'ready'; entry.review = r; presenter.render(); } },
+      (e) => { if (alive && deal === dealNo) { entry.status = 'offline'; entry.error = String((e && e.message) || e); presenter.render(); } },
     );
+  }
+
+  /** Coach mode: run a decision, then have it reviewed. */
+  async function decide(decision, run) {
+    const entry = coach ? { id: ++reviewId, decision, position: positionNow() } : null;
+    await run(() => { if (entry) { reviews.push(entry); review(entry); } });
   }
 
   function persist() {
@@ -118,7 +123,7 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
           return;
         }
         if (p.kind === 'summary' || p.kind === 'deal') { presenter.render(); persist(); return; }
-        if (p.seat === HUMAN) { presenter.render(); persist(); requestAdvice(); return; }
+        if (p.seat === HUMAN) { presenter.render(); persist(); return; }
         await wait(TIMING[p.kind]); if (!alive) return;
         let a;
         do { a = bots[p.seat].decide(state, p.seat, p.kind, rand); await act(a); } while (alive && a.type === 'REVEAL');
@@ -130,7 +135,12 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
 
   const idle = () => alive && !running && !dealing;
   const yourTurn = (kind) => { const p = pending(state); return idle() && p.kind === kind && p.seat === HUMAN; };
-  const human = async (kind, action) => { if (!yourTurn(kind)) return false; await act(action); await run(); return true; };
+  /** Your decision: apply it, have it reviewed (coach mode), then let the bots play on. */
+  const human = async (kind, action, decision) => {
+    if (!yourTurn(kind)) return false;
+    await decide(decision, async (reviewIt) => { await act(action); reviewIt(); await run(); });
+    return true;
+  };
 
   return {
     /** Start the level: clears any old save, deals, runs. */
@@ -139,10 +149,10 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
     resume: () => run(),
     dispose() { alive = false; },
 
-    call: (n) => human('call', { type: 'CALL', seat: HUMAN, n }),
-    bid: (value) => human('bid', { type: 'BID', seat: HUMAN, value }),
-    pass: () => human('bid', { type: 'PASS', seat: HUMAN }),
-    chooseTrump: (suit) => human('trump', { type: 'CHOOSE_TRUMP', seat: HUMAN, suit }),
+    call: (n) => human('call', { type: 'CALL', seat: HUMAN, n }, { kind: 'call', tricks: n }),
+    bid: (value) => human('bid', { type: 'BID', seat: HUMAN, value }, { kind: 'bid', bid: value }),
+    pass: () => human('bid', { type: 'PASS', seat: HUMAN }, { kind: 'bid', bid: 'pass' }),
+    chooseTrump: (suit) => human('trump', { type: 'CHOOSE_TRUMP', seat: HUMAN, suit }, { kind: 'trump', suit }),
     /** Play the card at this index of your hand. Illegal cards are refused with a reason. */
     async play(i) {
       if (!yourTurn('play') || state.trick.length >= 4) return false;
@@ -154,19 +164,17 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
         persist(); // the save keeps the latest message, as v1.0 did
         return false;
       }
-      await act({ type: 'PLAY', seat: HUMAN, card: c });
-      await run();
+      await decide({ kind: 'play', card: { s: c.s, r: c.r } }, async (reviewIt) => { await act({ type: 'PLAY', seat: HUMAN, card: c }); reviewIt(); await run(); });
       return true;
     },
     reveal() {
       if (!idle() || !canReveal(state, HUMAN)) return false;
       dispatch({ type: 'REVEAL', seat: HUMAN });
       persist();
-      requestAdvice();
       return true;
     },
-    /** Coach mode: ask again (e.g. after starting the coach server). */
-    retryCoach() { if (coachState.status === 'offline' && coachState.turn === turnNo) requestAdvice(); },
+    /** Coach mode: send failed reviews again (e.g. after starting the coach server). */
+    retryCoach() { for (const e of reviews) if (e.status === 'offline') review(e); presenter.render(); },
     async nextRound() {
       if (!idle() || state.phase !== 'summary' || isLevelDone(state)) return false;
       await act({ type: 'NEXT_ROUND', deck: newDeck() });
@@ -191,11 +199,24 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
         hints: { call: estimateTricks(h), maxBid: maxBid29(h), bestSuit: bestSuit29(h) },
         done: isLevelDone(state),
         stars: tableStars(state),
-        /** Coach mode only: {status: 'idle'|'loading'|'ready'|'offline', advice?, error?} for this turn. */
-        coach: coach ? (coachState.turn === turnNo ? { ...coachState } : { status: 'idle' }) : null,
+        /** Coach mode only: the review of your last decision, how many are still coming, any
+         *  offline error, and at the end of a deal the coach's summary of it. */
+        coach: coach ? coachView() : null,
       };
     },
   };
+
+  function coachView() {
+    const pub = (e) => ({ id: e.id, decision: e.decision, status: e.status, review: e.review, error: e.error });
+    const last = reviews.length ? pub(reviews[reviews.length - 1]) : null;
+    const done = reviews.filter((e) => e.status === 'ready');
+    return {
+      last,
+      pending: reviews.filter((e) => e.status === 'loading').length,
+      offline: reviews.some((e) => e.status === 'offline'),
+      summary: state.phase === 'summary' ? dealReview(done.map((e) => ({ decision: e.decision, review: e.review })), state) : null,
+    };
+  }
 
   function newDeck() { return shuffle(rand, level.mode === '29' ? deck32() : deck52()); }
 }
