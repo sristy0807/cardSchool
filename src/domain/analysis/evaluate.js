@@ -89,15 +89,19 @@ export function sampleWorld(s, seat, rand, knownVoids = {}) {
   const voids = {};
   for (const p of [0, 1, 2, 3]) voids[p] = new Set([...(knownVoids[p] || []), ...current[p]]);
 
-  // deal: most constrained seats first; retry a few times, then relax the void rule
+  // deal: most constrained seats first; retry, then relax step by step:
+  // attempts 0-39 use all voids, 40-48 only the current trick's (certain), the last one none
+  const currentOnly = {};
+  for (const p of [0, 1, 2, 3]) currentOnly[p] = new Set(current[p]);
   for (let attempt = 0; attempt < 50; attempt++) {
     const pool = shuffle(rand, unseen.slice());
     const hands = {};
+    const use = attempt < 40 ? voids : attempt < 49 ? currentOnly : null;
     let ok = true;
     for (const p of [...others].sort((a, b) => voids[b].size - voids[a].size)) {
       const need = s.hands[p].length, hand = [];
       for (let i = 0; i < pool.length && hand.length < need; ) {
-        if (attempt < 49 && voids[p].has(pool[i].s)) { i++; continue; }
+        if (use && use[p].has(pool[i].s)) { i++; continue; }
         hand.push(pool.splice(i, 1)[0]);
       }
       if (hand.length < need) { ok = false; break; }

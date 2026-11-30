@@ -29,6 +29,7 @@ export const publicEvent = (e) => (e.type === 'trumpChosen' && e.seat !== SEAT ?
  *        because a known seed lets anyone rebuild the deal (all hidden cards and the hidden trump).
  */
 export function createTableService({ bot, random, now, maxGames = 20, allowSeeds = false }) {
+  if (typeof random !== 'function') throw new TypeError('createTableService: `random` (a function returning [0, 1)) is required');
   const games = new Map();
   let counter = 0;
 

@@ -83,7 +83,9 @@ export function createCardSchoolServer({ service, levels }) {
 
   // ---------- playing ----------
   tool('new_deal', 'Start a new game (Call Bridge "cb", "29", or the 13-trick "practice" hand). You are seat 0.',
-    { mode: z.enum(['cb', '29', 'practice']), seed: z.number().int().optional().describe('analysis mode only: repeat a deal exactly (rejected in normal play)') },
+    service.allowSeeds // the seed input exists only in analysis mode
+      ? { mode: z.enum(['cb', '29', 'practice']), seed: z.number().int().optional().describe('repeat a deal exactly (analysis mode)') }
+      : { mode: z.enum(['cb', '29', 'practice']) },
     ({ mode, seed }) => service.newGame({ mode, seed }));
   tool('get_state', 'Your view of the table: your hand, the trick, scores, whose turn, and your legal moves when it is your turn.',
     { gameId: GAME_ID }, ({ gameId }) => service.table(gameId), readOnly);
@@ -141,7 +143,7 @@ export function createCardSchoolServer({ service, levels }) {
         '+ 1 per Jack beyond the first, at most 22. Below 16 (the lowest bid): pass. Trump: the best-scoring suit.' };
     }, readOnly);
   tool('score_round', 'Score one round: Call Bridge (call, tricks won) or 29 (bid, team points).',
-    { mode: z.enum(['cb', '29']), call: z.number().int().min(1).max(13).optional(), won: z.number().int().min(0).max(13).optional(),
+    { mode: z.enum(['cb', '29']), call: z.number().int().min(CALL_RANGE.min).max(CALL_RANGE.max).optional(), won: z.number().int().min(0).max(13).optional(),
       bid: z.number().int().min(16).max(28).optional(), points: z.number().int().min(0).max(28).optional() },
     ({ mode, call, won, bid, points }) => {
       if (mode === 'cb') {

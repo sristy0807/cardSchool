@@ -105,6 +105,8 @@ Enforced by:
    - in 29, a seat that asked to reveal trump and then did not play trump has none.
 
    In 29, a hidden trump the seat doesn't know is guessed uniformly per world.
+
+   If a deal satisfying all voids isn't found within 40 tries, only the current trick's voids (which are certain) are kept for 9 more tries, then none. This happens in about 0.1% of worlds.
 2. In each world, every legal card is played and `playOut` lets the bot finish the deal.
 3. The result per card is the mean ± standard error of tricks won (Call Bridge, practice) or team points (29) from now to the end of the deal.
 
@@ -120,7 +122,7 @@ Fairness: the output depends only on information the seat may know. `test/analys
 |---|---|
 | `ports.js` | JSDoc shapes of the ports: `StoragePort`, `SchedulerPort`, `TablePresenter`, `Narrator`, `MoveLogPort`, `CoachPort`, `RandPort`, `ClockPort` |
 | `gameSession.js` | Use case "play a table level": turn loop, bot moves, pauses (`TIMING`), deal / collect effects, saving, stars. Human is seat 0 |
-| `tableService.js` | Use case for AI agents: many games by id, `GameSession` with headless ports, structured events (bots' secret trump hidden), `visibleState`, evaluation with voids from the move log, public move log. Normal mode uses an unpredictable `random` and never accepts or returns seeds; `allowSeeds` (analysis mode) enables repeatable seeded deals |
+| `tableService.js` | Use case for AI agents: many games by id, `GameSession` with headless ports, structured events (bots' secret trump hidden), `visibleState`, evaluation with voids from the move log, public move log. Normal mode uses an unpredictable `random` (required) and never accepts or returns seeds; `allowSeeds` (analysis mode) enables repeatable seeded deals |
 | `quiz.js` | Question generators (data, not HTML) and a quiz run |
 | `progress.js` | Stars, unlocks, stats, settings (`localStorage` key `cardschool.v1`) |
 | `saves.js` | Saved table game (`cardschool.game.v2`; migrates v1.0 saves) |

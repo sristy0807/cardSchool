@@ -15,7 +15,7 @@ import { LEVELS } from '../src/content/levels.js';
 
 /** analysis: true = seeded, repeatable deals (testing mode); false = normal play (no seeds). */
 async function connect({ analysis = true } = {}) {
-  const service = createTableService({ bot: heuristicBot, random: mulberry32(Date.now() & 0xffff), now: () => 0, allowSeeds: analysis });
+  const service = createTableService({ bot: heuristicBot, random: mulberry32(2026), now: () => 0, allowSeeds: analysis });
   const server = createCardSchoolServer({ service, levels: LEVELS });
   const client = new Client({ name: 'test', version: '0' });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -185,10 +185,21 @@ test('normal play: no seeds in or out, so a running game cannot be cloned', asyn
   const a = (await call('new_deal', { mode: '29' })).data;
   assert.equal('seed' in a, false, 'new_deal does not reveal a seed');
   assert.ok((await call('list_games')).data.games.every((g) => !('seed' in g)), 'list_games does not reveal seeds');
-  assert.equal((await call('new_deal', { mode: '29', seed: 1 })).error.error, 'seeds_disabled', 'seeds are rejected');
+  assert.equal((await call('new_deal', { mode: '29', seed: 1 })).data.seed, undefined, 'a seed argument is ignored (not in the schema)');
   const hands = new Set();
   for (let i = 0; i < 5; i++) hands.add(JSON.stringify((await call('new_deal', { mode: 'cb' })).data.table.hand));
   assert.equal(hands.size, 5, 'every unseeded deal is different');
+});
+
+test('normal mode does not even offer a seed input; analysis mode does', async () => {
+  const normal = await connect({ analysis: false }), analysis = await connect({ analysis: true });
+  const seedIn = async (c) => 'seed' in (await c.client.listTools()).tools.find((t) => t.name === 'new_deal').inputSchema.properties;
+  assert.equal(await seedIn(normal), false);
+  assert.equal(await seedIn(analysis), true);
+});
+
+test('the service refuses to start without a random source', () => {
+  assert.throws(() => createTableService({ bot: heuristicBot, now: () => 0 }), /random/);
 });
 
 test('the domain decides call and bid ranges (errors carry the allowed range)', async () => {

@@ -49,7 +49,7 @@ MCP client ──JSON-RPC (stdio)──▶ mcp/server.js            composition 
 | | Normal (default) | Analysis (`CARDSCHOOL_MCP_ANALYSIS=1`) |
 |---|---|---|
 | Randomness | Cryptographic (`node:crypto`); no seed exists | `mulberry32(seed)` |
-| `new_deal` `seed` | Rejected (`seeds_disabled`) | Accepted; returned in the result |
+| `new_deal` `seed` | Not offered (not in the input schema; the service rejects it with `seeds_disabled`) | Accepted; returned in the result |
 | `list_games` | No seeds | Shows seeds |
 | Hidden information | Never revealed | Anyone with a seed can rebuild the whole deal (the code is public) |
 
@@ -87,7 +87,7 @@ Why: if a seed is known, an agent can start an exact copy of a running game, pla
 | `evaluate_move` | `gameId`, `samples? 10-500 (200)`, `seed? (1, simulation only)` | `metric` (`tricks` or `points`), `moves [{card, expected, stderr}]` best first, `best`. ~2 s per 200 samples; the server is busy meanwhile |
 | `explain_trick` | `cards[2-4]` in play order, `mode: "cb"\|"29"\|"none"`, `trump?` | `winnerIndex`, `winner`, `reason`, `points29`. Cards must belong to the mode's deck (29: 7-A), no duplicates; `trump` not allowed with `"none"` (`bad_cards` / `bad_input`) |
 | `suggest_bid` | `hand` (Call Bridge: 13 cards; 29: the first 4), `mode` | Call Bridge `call` + `rule`; 29 `suggestion` (`"bid up to N"` or `"pass"`), `maxBid` (null when below 16), `trump`, `rule`. The `rule` text describes the exact weights in `handEval.js` |
-| `score_round` | `mode`, Call Bridge `call`/`won` or 29 `bid`/`points` | `score` and `made`, or `made` and `gamePoint` |
+| `score_round` | `mode`, Call Bridge `call` (`CALL_RANGE`) / `won`, or 29 `bid` / `points` | `score` and `made`, or `made` and `gamePoint` |
 | `make_drill` | `topic: suit\|rank\|follow\|trick\|trump\|callbridge\|29`, `seed?` | `prompt`, `show`, `choices` with `correct`, `explain` |
 
 `evaluate_move` is described in [ARCHITECTURE.md §2.3](ARCHITECTURE.md#23-move-evaluation-analysisevaluatejs). It uses only information the agent may know: its hand, public plays, and voids deduced from this round's tricks. A test checks that its output doesn't change when the hidden hands or a hidden trump change.
