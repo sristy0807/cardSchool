@@ -5,6 +5,7 @@ import { SYM, SNAME, SEATN, fmt } from '../../domain/notation.js';
 import { callBridgeRank } from '../../application/rewards.js';
 import { dealOutcome, CALL_RANGE } from '../../domain/games/game.js';
 import { cardHTML, starsHTML } from '../components/card.js';
+import { esc } from '../components/escape.js';
 import { burst, floatText, cssv, collectAnim, dealAnim } from '../components/effects.js';
 import { topbar, bindCommon } from './common.js';
 import { lessonHTML } from './quiz.js';
@@ -48,6 +49,34 @@ export function createTablePresenter(ui) {
       }
     },
   };
+}
+
+const VERDICT = { good: 'Good', ok: 'Okay', mistake: 'Mistake' };
+const decisionText = (d) => (d.kind === 'call' ? `your call of ${d.tricks}` : d.kind === 'bid' ? (d.bid === 'pass' ? 'your pass' : `your bid of ${d.bid}`)
+  : d.kind === 'trump' ? 'your trump choice' : 'your last card');
+
+/** Coach mode panel: the review of your last decision (the coach never advises beforehand). */
+function coachHTML(c) {
+  const tag = '<span class="coachtag">Coach</span>';
+  if (c.busy) {
+    return `<div class="coachbar off" data-since="1.3" role="status">${tag}<span>The coach is busy with other reviews.</span><button class="btn" id="coachretry">Retry</button></div>`;
+  }
+  if (c.offline) {
+    return `<div class="coachbar off" data-since="1.3" role="status">${tag}<span>Coach is offline. Start it on this computer with <code>npm run coach</code> (if the browser asks to access this device, choose Allow), then</span><button class="btn" id="coachretry">Retry</button></div>`;
+  }
+  const e = c.last;
+  if (!e) return `<div class="coachbar" data-since="1.3">${tag}<span>Make your move: the coach reviews it afterwards.</span></div>`;
+  if (e.status !== 'ready') return `<div class="coachbar" data-since="1.3" role="status">${tag}<span>Reviewing ${esc(decisionText(e.decision))}…</span></div>`;
+  const r = e.review;
+  return `<div class="coachbar ready v-${esc(r.verdict)}" data-since="1.3" role="status">${tag}<span class="verdict">${VERDICT[r.verdict] || ''}</span><span>${esc(r.text)}</span></div>`;
+}
+
+/** Coach mode: the coach's review of the deal, shown in the summary. */
+function coachSummaryHTML(c) {
+  if (!c || !c.summary) return '';
+  const { counts, lines } = c.summary;
+  const tally = `${counts.good} good · ${counts.ok} okay · ${counts.mistake} mistake${counts.mistake === 1 ? '' : 's'}${c.pending ? ` · ${c.pending} still being reviewed` : ''}${c.failed ? ` · ${c.failed} not reviewed (coach offline)` : ''}`;
+  return `<div class="coachsum" data-since="1.3"><h3><span class="coachtag">Coach</span> Review of this deal</h3><p class="tally">${tally}</p>${lines.length ? `<ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}</div>`;
 }
 
 function summaryHTML(v) {
@@ -112,13 +141,13 @@ export function renderTable(ui) {
   const hand = g.hands[0].map((c, i) => cardHTML(c, { attr: `data-c="${i}"`, cls: (myTurn ? (L.some((x) => sameCard(x, c)) ? 'ok' : 'no') : '') + (tv.shakeIdx === i ? ' shake' : '') })).join('');
   const msg = v.notes.msg || (myTurn ? (g.trick.length ? 'Your turn — play a glowing card.' : 'Your lead — play any card.') : '&nbsp;');
   const summary = g.phase === 'summary'
-    ? `<div class="overlay"><div class="modal">${summaryHTML(v)}${v.done ? starsHTML(v.stars) : ''}<div class="actions">${v.done ? `${cur.id < ui.levels.length ? '<button class="primary" id="nxl">Next level →</button>' : ''}<button class="btn" id="again">Play again</button><button class="btn" data-act="home">All levels</button>` : `<button class="primary" id="nr">Next ${g.mode === '29' ? 'deal' : 'round'} →</button>`}</div></div></div>`
+    ? `<div class="overlay"><div class="modal">${summaryHTML(v)}${v.done ? starsHTML(v.stars) : ''}${coachSummaryHTML(v.coach)}<div class="actions">${v.done ? `${cur.id < ui.levels.length ? '<button class="primary" id="nxl">Next level →</button>' : ''}<button class="btn" id="again">Play again</button><button class="btn" data-act="home">All levels</button>` : `<button class="primary" id="nr">Next ${g.mode === '29' ? 'deal' : 'round'} →</button>`}</div></div></div>`
     : '';
 
   app.innerHTML = `<div class="tbl">${topbar(ui, `<button class="btn" id="rules">Rules</button>`)}<div class="info">${info}</div>
     <div class="board">${seat(2)}${seat(1)}<div class="center">${trick}</div>${seat(3)}</div>
     <div class="status"><div class="msg ${tv.warn ? 'warn' : ''}">${msg}</div>
-    <div class="explainbar">${v.notes.explain}</div></div>
+    <div class="explainbar">${v.notes.explain}</div>${v.coach ? coachHTML(v.coach) : ''}</div>
     <div class="actions ${g.phase === 'play' ? 'inplay' : ''}">${actions}</div>
     <div class="mine"><div class="youbar">${seat(0)}</div>
     <div class="hand" style="--n:${g.hands[0].length}">${hand}</div></div></div>
@@ -141,6 +170,7 @@ export function renderTable(ui) {
   app.querySelectorAll('[data-tr]').forEach((e) => (e.onclick = () => session.chooseTrump(e.dataset.tr)));
   const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = f; };
   on('reveal', () => session.reveal());
+  on('coachretry', () => session.retryCoach());
   on('nr', () => session.nextRound());
   on('again', ui.startLevel);
   on('nxl', () => ui.openLevel(cur.id + 1));

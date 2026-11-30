@@ -56,7 +56,7 @@ test('lists the tools, resources and prompts', async () => {
   const { client } = await connect();
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, ['choose_trump', 'evaluate_move', 'explain_trick', 'get_state', 'legal_moves', 'list_games', 'make_bid', 'make_call',
-    'make_drill', 'new_deal', 'next_round', 'play_card', 'reveal_trump', 'score_round', 'suggest_bid']);
+    'make_drill', 'new_deal', 'next_round', 'play_card', 'reveal_trump', 'review_move', 'score_round', 'suggest_bid']);
   const prompts = (await client.listPrompts()).prompts.map((p) => p.name).sort();
   assert.deepEqual(prompts, ['coach_review', 'play_a_hand']);
   const resources = (await client.listResources()).resources.map((r) => r.uri);

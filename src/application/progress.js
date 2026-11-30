@@ -25,6 +25,8 @@ export function createProgress({ storage, levelCount }) {
     /** Flip music or sfx; returns the new value. */
     toggleAudio(k) { const a = this.audio(); a[k] = !a[k]; save(); return a[k]; },
     setTheme(t) { data.theme = t; save(); },
+    /** Game mode: with coach (true) or without (false). */
+    setCoach(on) { data.coach = !!on; save(); },
     setSkill(k) { data.skill = k; if (k === 'pro') data.unlocked = levelCount; save(); },
     complete(id, stars) {
       data.stars[id] = Math.max(data.stars[id] || 0, stars);
@@ -38,8 +40,8 @@ export function createProgress({ storage, levelCount }) {
       if (won) m.won++;
       save();
     },
-    /** Erase stars, unlocks, stats and experience; keep audio and theme. */
-    reset() { data = { unlocked: 1, stars: {}, audio: data.audio, theme: data.theme }; save(); },
+    /** Erase stars, unlocks, stats and experience; keep audio, theme and game mode. */
+    reset() { data = { unlocked: 1, stars: {}, audio: data.audio, theme: data.theme, coach: data.coach }; save(); },
     totalStars: () => Object.values(data.stars).reduce((a, b) => a + b, 0),
     /** First open level without stars, else the last open one. */
     nextLevel(levels) {

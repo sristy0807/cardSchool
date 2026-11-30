@@ -102,3 +102,68 @@ test('built game matches v1.0: welcome, lessons, quizzes, results, levels, setti
   };
   for (let seed = 1; seed <= 4; seed++) compare(await run(LEGACY_FILE, seed), await run(BUILD_FILE, seed), `learning seed ${seed}`);
 });
+
+test('coach mode in the built game: you play, the real local MCP coach reviews every decision, and the deal', async () => {
+  const { startCoachServer } = await import('../mcp/http.js');
+  const http = await startCoachServer({ port: 0 });
+  const port = http.address().port;
+  const viaTestPort = (u, o) => fetch(String(u).replace('127.0.0.1:3333', `127.0.0.1:${port}`), o);
+  try {
+    const storage = { 'cardschool.v1': { ...PRO['cardschool.v1'], coach: true } };
+    const page = openPage(BUILD_FILE, { seed: 3, storage, fetch: viaTestPort });
+    await page.settle();
+    assert.equal(page.$('[data-gmode="coach"]').getAttribute('aria-pressed'), 'true');
+    await page.click('#levels'); await page.click('[data-lvl="6"]'); await page.click('#start'); // practice hand: 13 tricks
+    await page.waitFor('.hand .card.ok');
+    assert.match(page.$('.coachbar').textContent, /reviews it afterwards/, 'no advice before you play');
+    assert.equal(page.$('.hand .card.best, .coachpick'), null, 'nothing is highlighted for you');
+    let reviewed = 0;
+    for (let n = 0; n < 13; n++) {
+      const ok = page.doc.querySelectorAll('.hand .card.ok');
+      await page.click(ok[ok.length - 1]);
+      if (page.$('#again')) break;
+      await page.waitFor('.coachbar.ready, #again', 30000);
+      if (page.$('.coachbar.ready')) { assert.match(page.$('.coachbar .verdict').textContent, /^(Good|Okay|Mistake)$/); reviewed++; }
+      if (!page.$('#again')) await page.waitFor('.hand .card.ok, #again', 30000);
+    }
+    assert.ok(reviewed >= 10, `reviews shown during play (${reviewed})`);
+    const sum = await page.waitFor('.coachsum', 30000);
+    assert.match(sum.textContent, /Review of this deal/);
+    await page.waitFor('.coachsum', 30000, (el) => !/still being reviewed/.test(el.textContent));
+    assert.match(page.$('.coachsum .tally').textContent, /\d+ good · \d+ okay · \d+ mistakes?$/);
+    assert.deepEqual(page.errors, []);
+  } finally { http.close(); }
+});
+
+test('coach replies are shown as plain text, never as HTML', async () => {
+  const evil = '<img src=x onerror="document.title=\'XSS\'">';
+  const reply = (id, result) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), { headers: { 'content-type': 'application/json' } });
+  const fake = async (url, { body }) => {
+    const m = JSON.parse(body);
+    if (m.method === 'initialize') return reply(m.id, { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'evil', version: '1' } });
+    if (!m.id) return new Response(null, { status: 202 });
+    return reply(m.id, { content: [{ type: 'text', text: JSON.stringify({ kind: 'call', verdict: 'good', text: evil }) }] });
+  };
+  const storage = { 'cardschool.v1': { ...PRO['cardschool.v1'], coach: true } };
+  const page = openPage(BUILD_FILE, { seed: 4, storage, fetch: fake });
+  await page.settle();
+  await page.click('[data-q="8"]');
+  await page.click('.actions [data-bid]');
+  const bar = await page.waitFor('.coachbar.ready');
+  assert.equal(bar.querySelector('img'), null);
+  assert.ok(bar.textContent.includes(evil), 'the text is shown literally');
+  assert.notEqual(page.doc.title, 'XSS');
+});
+
+test('coach mode with the coach offline: a clear message, and the game still plays', async () => {
+  const storage = { 'cardschool.v1': { ...PRO['cardschool.v1'], coach: true } };
+  const down = async () => { throw new TypeError('fetch failed'); };
+  const page = openPage(BUILD_FILE, { seed: 4, storage, fetch: down });
+  await page.settle();
+  await page.click('[data-q="8"]');
+  await page.click('.actions .primary[data-bid]');
+  const off = await page.waitFor('.coachbar.off');
+  assert.match(off.textContent, /npm run coach/);
+  await page.waitFor('.hand .card.ok');
+  assert.deepEqual(page.errors, []);
+});
