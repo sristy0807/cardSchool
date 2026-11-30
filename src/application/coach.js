@@ -56,6 +56,10 @@ export function reviewDecision(pos, decision, { bot, rand, samples = 120 }) {
       const max = maxBid29(hand), min = Math.max(16, ((pos.auction && pos.auction.high) ?? 15) + 1), b = decision.bid;
       if (b === 'pass') {
         if (max < min) return { kind: 'bid', verdict: 'good', text: max < 16 ? 'Passing was right: your four cards are weak.' : `Passing was right: the bid was already above what your cards are worth (about ${max}).` };
+        const holder = pos.auction ? pos.auction.holder : null;
+        if (holder !== null && holder !== undefined && holder === (pos.seat + 2) % 4) {
+          return { kind: 'bid', verdict: 'good', text: `Passing was fine: your partner already holds the bid at ${pos.auction.high}. Your four cards look worth up to about ${max}.` };
+        }
         return { kind: 'bid', verdict: max - min >= 2 ? 'mistake' : 'ok', better: min, text: `You could have bid ${min}: your four cards look worth up to about ${max}.` };
       }
       if (max < 16) return { kind: 'bid', verdict: 'mistake', better: 'pass', text: 'Risky: these four cards are weak (strong hands hold the J or 9 with more of that suit). Passing was safer.' };

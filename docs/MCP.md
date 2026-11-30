@@ -70,11 +70,12 @@ Start it with `npm run coach`, then choose "With coach" on the home screen. Defa
 **HTTP server (`mcp/http.js`)**
 - Offers **only `review_move`** (all the website needs).
 - Listens on `127.0.0.1` only. Stateless: each POST gets a fresh MCP server (`enableJsonResponse`).
-- **Origin check:** browsers may call it only from `https://sristy0807.github.io`, `http(s)://localhost:*`, `http(s)://127.0.0.1:*` and `file://` (origin `null`). Add more with `CARDSCHOOL_COACH_ORIGINS=a,b`. Other origins get 403. Requests without an Origin header (non-browser tools) are allowed. Note that a sandboxed frame on any site also sends `null`. That's acceptable only because the server offers nothing but reviews of positions the caller supplies, under the limits below.
+- **Origin check:** browsers may call it only from `https://sristy0807.github.io`, `http(s)://localhost:*`, `http(s)://127.0.0.1:*` and `file://` (origin `null`). Add more with `CARDSCHOOL_COACH_ORIGINS=a,b`. Other origins get 403. Requests without an Origin header (non-browser tools) are allowed. Note that a sandboxed frame on any site also sends `null`. That's acceptable only because the server offers nothing but reviews of positions the caller supplies, under the limits below: such a page can at most keep one CPU core busy while the coach server runs (stop it with Ctrl+C when you are not playing).
 - **Host check:** the SDK's DNS-rebinding protection allows only `127.0.0.1:<port>` and `localhost:<port>`.
 - **Limits:**
   - simulations capped at 200 samples (about 2 s at most per review);
-  - at most 4 requests in flight; more get 503 with `Retry-After`;
+  - reviews run in a **worker thread** (`mcp/reviewWorker.js`), one at a time, so the HTTP server stays responsive while it reviews; a crashed worker is replaced on the next review;
+  - at most 4 requests in flight (one review running, three waiting); more get 503 with `Retry-After`, which the game shows as "The coach is busy";
   - bodies over 256 KB get 413.
 - **CORS preflight** answers `POST, OPTIONS` with the MCP headers. It also answers Chrome's Private Network Access preflight (`Access-Control-Allow-Private-Network: true`). POST only (`GET` → 405).
 

@@ -9,28 +9,60 @@
 // Exposes only the coach (review_move): that is all the website needs.
 // Security: listens on 127.0.0.1 only; checks the Host header (DNS rebinding protection) and the
 // Origin header (only the Card School website, local pages and file:// may call it from a browser);
-// caps simulation size and the number of requests in flight, so no page can keep it busy.
+// caps simulation size; reviews run one at a time in a worker thread, and at most MAX_ACTIVE
+// requests may wait, so a page can keep at most one CPU core busy and the server stays responsive.
 // Stateless: every request gets a fresh MCP server; reviews need no state at all.
 import { createServer } from 'node:http';
-import { randomInt } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { heuristicBot } from '../src/domain/bots/heuristic.js';
-import { createTableService } from '../src/application/tableService.js';
+import { RuleError } from '../src/domain/games/game.js';
 import { createCardSchoolServer } from '../src/adapters/mcp/cardSchoolServer.js';
 
 export const DEFAULT_ORIGINS = ['https://sristy0807.github.io', 'null'];
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const MAX_BODY = 256 * 1024;
 const MAX_SAMPLES = 200; // one review takes at most about 2 s
-const MAX_ACTIVE = 4; // requests in flight; more get 503 (the game retries on your next move)
+const MAX_ACTIVE = 4; // requests in flight (one review running, the rest waiting); more get 503 "busy"
 
 /**
- * @param {{port?: number, host?: string, origins?: string[], service?: object}} [o]
+ * A review service whose reviews run in a worker thread (mcp/reviewWorker.js), one at a time.
+ * A crashed worker is replaced on the next review.
+ * @returns {{review: (position: object, decision: object, opts?: object) => Promise<object>, close: () => Promise<void>}}
+ */
+export function createWorkerReviewService() {
+  let worker = null, nextId = 0;
+  const waiting = new Map();
+  const failAll = (err) => { for (const { reject } of waiting.values()) reject(err); waiting.clear(); worker = null; };
+  const start = () => {
+    worker = new Worker(new URL('./reviewWorker.js', import.meta.url));
+    worker.on('message', ({ id, result, error }) => {
+      const w = waiting.get(id);
+      if (!w) return;
+      waiting.delete(id);
+      if (!error) w.resolve(result);
+      else w.reject(error.rule ? new RuleError(error.code, error.detail) : new Error(error.message));
+    });
+    worker.on('error', (e) => failAll(e));
+    worker.on('exit', (code) => { if (waiting.size) failAll(new Error(`review worker stopped (${code})`)); worker = null; });
+    return worker;
+  };
+  return {
+    review(position, decision, opts) {
+      const w = worker || start();
+      const id = ++nextId;
+      return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject }); w.postMessage({ id, position, decision, opts }); });
+    },
+    async close() { if (worker) { const w = worker; worker = null; await w.terminate(); } },
+  };
+}
+
+/**
+ * @param {{port?: number, host?: string, origins?: string[], service?: {review: Function}}} [o]  service: replaces the worker (tests)
  * @returns {Promise<import('node:http').Server>}
  */
 export async function startCoachServer({ port = 3333, host = '127.0.0.1', origins = DEFAULT_ORIGINS, service } = {}) {
-  const tables = service || createTableService({ bot: heuristicBot, random: () => randomInt(2 ** 47) / 2 ** 47, now: () => Date.now() });
+  const reviews = service || createWorkerReviewService();
   const originOk = (o) => o === undefined || origins.includes(o) || LOCAL_ORIGIN.test(o);
   let active = 0;
 
@@ -65,7 +97,7 @@ export async function startCoachServer({ port = 3333, host = '127.0.0.1', origin
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
       return;
     }
-    const server = createCardSchoolServer({ service: tables, toolset: 'coach', maxSamples: MAX_SAMPLES });
+    const server = createCardSchoolServer({ service: reviews, toolset: 'coach', maxSamples: MAX_SAMPLES });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true,
@@ -82,6 +114,7 @@ export async function startCoachServer({ port = 3333, host = '127.0.0.1', origin
     }
   });
 
+  if (!service) http.on('close', () => { reviews.close(); });
   await new Promise((resolve) => http.listen(port, host, resolve));
   return http;
 }

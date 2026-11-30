@@ -58,6 +58,9 @@ const decisionText = (d) => (d.kind === 'call' ? `your call of ${d.tricks}` : d.
 /** Coach mode panel: the review of your last decision (the coach never advises beforehand). */
 function coachHTML(c) {
   const tag = '<span class="coachtag">Coach</span>';
+  if (c.busy) {
+    return `<div class="coachbar off" data-since="1.3" role="status">${tag}<span>The coach is busy with other reviews.</span><button class="btn" id="coachretry">Retry</button></div>`;
+  }
   if (c.offline) {
     return `<div class="coachbar off" data-since="1.3" role="status">${tag}<span>Coach is offline. Start it on this computer with <code>npm run coach</code> (if the browser asks to access this device, choose Allow), then</span><button class="btn" id="coachretry">Retry</button></div>`;
   }
@@ -72,7 +75,7 @@ function coachHTML(c) {
 function coachSummaryHTML(c) {
   if (!c || !c.summary) return '';
   const { counts, lines } = c.summary;
-  const tally = `${counts.good} good · ${counts.ok} okay · ${counts.mistake} mistake${counts.mistake === 1 ? '' : 's'}${c.pending ? ` · ${c.pending} still being reviewed` : ''}`;
+  const tally = `${counts.good} good · ${counts.ok} okay · ${counts.mistake} mistake${counts.mistake === 1 ? '' : 's'}${c.pending ? ` · ${c.pending} still being reviewed` : ''}${c.failed ? ` · ${c.failed} not reviewed (coach offline)` : ''}`;
   return `<div class="coachsum" data-since="1.3"><h3><span class="coachtag">Coach</span> Review of this deal</h3><p class="tally">${tally}</p>${lines.length ? `<ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}</div>`;
 }
 

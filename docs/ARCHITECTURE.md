@@ -14,6 +14,7 @@ src/
 └─ main.js        composition root of the website
 mcp/server.js     composition root of the MCP server over stdio (AI agents, Claude Desktop)
 mcp/http.js       composition root of the MCP server over HTTP (the coach for the website)
+mcp/reviewWorker.js  worker thread of mcp/http.js: runs the reviews off the main thread
 ```
 
 Dependencies point inward only:
@@ -33,7 +34,7 @@ main.js / mcp/server.js: build and connect everything
 | `adapters/` | `application/`, `domain/`, packages | `ui/`, `content/` |
 | `content/` | nothing | everything |
 | `ui/` | `application/`, `domain/`, `ui/` | `adapters/` |
-| `main.js`, `mcp/server.js`, `mcp/http.js` | everything | (nothing imports them) |
+| `main.js`, `mcp/server.js`, `mcp/http.js`, `mcp/reviewWorker.js` | everything | (nothing imports them) |
 
 Enforced by:
 - `npm run check:deps`: dependency-cruiser rules in `.dependency-cruiser.cjs` (imports);
@@ -159,8 +160,8 @@ With a `coach` port (the "With coach" game mode), the session works like this:
 - It keeps the public history of its actions (without the deck).
 - For each of your decisions (`call`, `bid`, `pass`, `chooseTrump`, `play`), it takes `publicPosition(state, 0, roundTricks(history, round))` just before applying it. After applying it, it sends that position and the decision to `coach.review()`, and the bots play on meanwhile.
 - Reviews of the current deal are kept in order; a new deal clears them, and late replies for an earlier deal are ignored.
-- `view().coach` is `{last, pending, offline, summary}`. `last` is the latest review entry `{decision, status: loading | ready | offline, review?}`. `summary` is `dealReview(...)` at the end of a deal.
-- `retryCoach()` re-sends failed reviews.
+- `view().coach` is `{last, pending, offline, busy, failed, summary}`. `last` is the latest review entry `{decision, status: loading | ready | offline, review?}`. `offline` and `busy` describe only the latest entry (busy = the server answered 503), so one failed review never hides later ones. `failed` counts reviews of this deal that failed. `summary` is `dealReview(...)` at the end of a deal.
+- When a review arrives, failed reviews of the deal are sent again (the coach is evidently back). `retryCoach()` re-sends them on demand (the Retry button).
 - Without a coach port, `view().coach` is `null` and nothing changes.
 
 ### 3.3 Ports and their adapters
@@ -214,7 +215,7 @@ Two game modes (a setting kept in progress as `coach: true|false`, switched on t
 | `e2e.test.js` | Built game vs v1.0 in jsdom by DOM clicks: screen HTML, saved progress, timer delays (animations on and off; UI marked `data-since` excluded). Coach mode against a real local coach server (no hints, every decision reviewed, deal review in the summary), coach replies shown as text only, and with the coach offline |
 | `purity.test.js` | No globals in `domain/` and `application/` |
 | `analysis.test.js` | Information hiding, sampled worlds, void inference, playout, move evaluation, evaluation ignores hidden info, 29 errors never reveal a hidden trump |
-| `coach.test.js` | Public positions (no hidden info, same evaluation as the real table, validation, trick grouping, resume mid-trick sends no tricks), reviews per decision and per deal, session in coach mode (no advice beforehand, review from the position before the decision, whole deal → summary, offline + retry), browser client (coach address on this computer only, reply checks, event-stream), HTTP server (only `review_move`, sample cap, 413, load limit, origins, private-network preflight, host check) |
+| `coach.test.js` | Public positions (no hidden info, same evaluation as the real table, validation, trick grouping, resume mid-trick sends no tricks), reviews per decision and per deal, session in coach mode (no advice beforehand, review from the position before the decision, whole deal → summary, offline + retry, busy, automatic re-send after a failure), browser client (coach address on this computer only, reply checks, event-stream), HTTP server (only `review_move`, sample cap, 413, load limit with reviews in a worker, origins, private-network preflight, host check) |
 | `versions.test.js` | Version in the built game, changelog ↔ archives, old archives are the real old games, release script dry run |
 | `mcp.test.js` | MCP client plays whole levels with tools only; no seeds in normal mode (no cloning); hiding; domain ranges; input checks; errors; resources; stdio startup |
 

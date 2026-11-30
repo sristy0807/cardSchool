@@ -48,7 +48,7 @@ The version is shown on the home screen and in Settings (e.g. `Version 1.3.0`). 
 
 ## AI agents (MCP server)
 
-`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 16 tools (play, legal moves, move evaluation by simulation, move reviews, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp` (stdio, e.g. for Claude Desktop) or `npm run coach` (HTTP, used by the website's coach mode). Normal mode never reveals hidden cards; `CARDSCHOOL_MCP_ANALYSIS=1` enables repeatable seeded deals for testing. See [docs/MCP.md](docs/MCP.md).
+`mcp/server.js` lets AI agents play and analyse the game through the Model Context Protocol. It offers 16 tools (play, legal moves, move evaluation by simulation, move reviews, trick explanations, bid suggestions, drills), lessons as resources, and coaching prompts. Run it with `npm run mcp` (stdio, e.g. for Claude Desktop). `npm run coach` starts the coach server for the website's coach mode: MCP over HTTP with one tool, `review_move`. Normal mode never reveals hidden cards; `CARDSCHOOL_MCP_ANALYSIS=1` enables repeatable seeded deals for testing. See [docs/MCP.md](docs/MCP.md).
 
 ## Architecture
 

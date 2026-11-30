@@ -71,10 +71,12 @@ export function openPage(file, { seed, storage = {}, motion = false, fetch }) {
       return app.innerHTML.replace(/\s+/g, ' ');
     },
     /** Wait in real time (network) until a selector appears. */
-    async waitFor(selector, ms = 20000) {
+    /** Waits (real time) until `selector` matches and, if given, `until(element)` is true. */
+    async waitFor(selector, ms = 20000, until = () => true) {
       const end = Date.now() + ms;
       while (Date.now() < end) {
-        if (doc.querySelector(selector)) return doc.querySelector(selector);
+        const el = doc.querySelector(selector);
+        if (el && until(el)) return el;
         await new Promise((r) => setTimeout(r, 25)); // real timer (Node), not the page's queue
         await page.settle();
       }

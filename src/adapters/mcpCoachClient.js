@@ -47,7 +47,7 @@ export function createMcpCoachClient({ url, fetch: f = (...a) => globalThis.fetc
       const res = await f(url, { method: 'POST', headers, body: JSON.stringify(message), signal: ctl.signal, ...(local ? { targetAddressSpace: 'loopback' } : {}) });
       if (res.headers.get('mcp-session-id')) sessionId = res.headers.get('mcp-session-id');
       if (res.status === 202) return null; // notification accepted
-      if (!res.ok) throw new Error(`coach server answered ${res.status}`);
+      if (!res.ok) { const e = new Error(res.status === 503 ? 'the coach is busy' : `coach server answered ${res.status}`); e.busy = res.status === 503; throw e; }
       const type = res.headers.get('content-type') || '';
       const text = await res.text();
       return type.includes('text/event-stream') ? lastSseMessage(text) : JSON.parse(text);

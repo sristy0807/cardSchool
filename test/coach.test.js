@@ -129,6 +129,10 @@ test('29 bid and trump reviews', () => {
   const pass = reviewDecision(strong, { kind: 'bid', bid: 'pass' }, opts);
   assert.equal(pass.verdict, 'mistake');
   assert.match(pass.text, /could have bid 17/);
+  const partnerHolds = reviewDecision({ ...strong, auction: { high: 16, holder: 2 } }, { kind: 'bid', bid: 'pass' }, opts);
+  assert.equal(partnerHolds.verdict, 'good', 'passing while your partner holds the bid is fine');
+  assert.match(partnerHolds.text, /partner already holds the bid at 16/);
+  assert.equal(reviewDecision({ ...strong, auction: { high: 16, holder: 1 } }, { kind: 'bid', bid: 'pass' }, opts).verdict, 'mistake', 'an opponent holds it');
   const t = { mode: '29', phase: 'trump', seat: 0, hand: H([11, 'D'], [9, 'D'], [7, 'C'], [8, 'S']) };
   assert.equal(reviewDecision(t, { kind: 'trump', suit: 'D' }, opts).verdict, 'good');
   const wrong = reviewDecision(t, { kind: 'trump', suit: 'C' }, opts);
@@ -235,6 +239,29 @@ test('coach offline: status says so, the game goes on, retry works', async () =>
   s.retryCoach(); await tick(); await tick();
   assert.equal(s.view().coach.offline, false);
   assert.equal(s.view().coach.last.status === 'ready' || s.view().coach.last.status === 'loading', true);
+});
+
+test('coach: one failed review does not hide later ones; it is sent again once the coach answers; busy is shown as busy', async () => {
+  let calls = 0;
+  const coach = { available: true, review: async (pos, d) => {
+    calls++;
+    if (calls === 1) { const e = new Error('the coach is busy'); e.busy = true; throw e; }
+    return reviewDecision(pos, d, { bot: heuristicBot, rand: mulberry32(1), samples: 10 });
+  } };
+  const { s } = session(coach, 21);
+  await s.start();
+  await s.call(2); await tick();
+  assert.equal(s.view().coach.offline, true);
+  assert.equal(s.view().coach.busy, true, 'a 503 is shown as busy, not as "start the coach"');
+  for (let n = 0; n < 10 && !s.view().myTurn; n++) await tick();
+  const v = s.view();
+  await s.play(v.state.hands[0].findIndex((c) => v.legal.some((x) => x.s === c.s && x.r === c.r)));
+  for (let k = 0; k < 10 && s.view().coach.pending; k++) await tick();
+  const c = s.view().coach;
+  assert.equal(c.offline, false, 'the banner follows the latest review');
+  assert.equal(c.last.status, 'ready');
+  assert.equal(c.failed, 0, 'the failed call review was sent again and arrived');
+  assert.equal(calls, 3);
 });
 
 test('resumed mid-trick: no wrongly grouped tricks are sent (no false voids)', async () => {
@@ -356,5 +383,25 @@ test('coach server over HTTP offers only review_move, caps samples, limits load,
     const statuses = await Promise.all(Array.from({ length: 12 }, (_, i) => slow(i)));
     assert.ok(statuses.every((st) => st === 200 || st === 503), statuses.join(','));
     assert.equal((await fetch(url, { method: 'OPTIONS', headers: { origin: 'null' } })).status, 204, 'still answering');
+  } finally { http.close(); }
+});
+
+test('coach server: reviews run in a worker, so extra requests are refused (503) and the server stays responsive', async () => {
+  const http = await startCoachServer({ port: 0 });
+  const url = `http://127.0.0.1:${http.address().port}/mcp`;
+  try {
+    const { s, log } = playUntilYourTurn('cb', 7, 1); // a card play: 13 cards × 200 samples, about 1-2 s
+    const position = publicPosition(s, 0, roundTricks(log, s.round));
+    const hdr = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    const call = (i) => fetch(url, { method: 'POST', headers: hdr, body: JSON.stringify({ jsonrpc: '2.0', id: i, method: 'tools/call',
+      params: { name: 'review_move', arguments: { position, decision: { kind: 'play', card: s.hands[0][0] }, samples: 200 } } }) }).then((r) => r.status);
+    const all = Array.from({ length: 8 }, (_, i) => call(i));
+    await new Promise((r) => setTimeout(r, 100));
+    const t0 = Date.now();
+    assert.equal((await fetch(url, { method: 'OPTIONS', headers: { origin: 'null' } })).status, 204);
+    assert.ok(Date.now() - t0 < 500, `server answered while reviewing (${Date.now() - t0} ms)`);
+    const statuses = await Promise.all(all);
+    assert.equal(statuses.filter((x) => x === 200).length, 4, statuses.join(','));
+    assert.equal(statuses.filter((x) => x === 503).length, 4, statuses.join(','));
   } finally { http.close(); }
 });

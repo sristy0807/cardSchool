@@ -129,7 +129,7 @@ test('coach mode in the built game: you play, the real local MCP coach reviews e
     assert.ok(reviewed >= 10, `reviews shown during play (${reviewed})`);
     const sum = await page.waitFor('.coachsum', 30000);
     assert.match(sum.textContent, /Review of this deal/);
-    for (let k = 0; k < 200 && /still being reviewed/.test(page.$('.coachsum').textContent); k++) await page.waitFor('.coachsum');
+    await page.waitFor('.coachsum', 30000, (el) => !/still being reviewed/.test(el.textContent));
     assert.match(page.$('.coachsum .tally').textContent, /\d+ good · \d+ okay · \d+ mistakes?$/);
     assert.deepEqual(page.errors, []);
   } finally { http.close(); }

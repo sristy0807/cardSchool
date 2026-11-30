@@ -8,7 +8,7 @@ Version numbers: major = big change for players, minor = new feature, patch = fi
 - **Two game modes:** "Without coach" (as before) and "With coach". In coach mode you play without hints. After each of your decisions (call, bid, trump, card), the Card School MCP coach (`npm run coach`, running on your computer) reviews it: good, okay or mistake, what would have been better, and why. At the end of a deal it sums up your call and your biggest mistakes. The game sends only what you could see.
 - **Version shown in the game:** on the home screen and in Settings, and as `<meta name="app-version">`.
 - **Rollback:** archived builds in `releases/`, automatic GitHub Releases, and a "Roll back" workflow.
-- MCP server: new `review_move` tool; an HTTP transport (`mcp/http.js`, only `review_move`) with origin and host checks and load limits.
+- MCP server: new `review_move` tool; an HTTP transport (`mcp/http.js`, only `review_move`) with origin and host checks and load limits; reviews run in a worker thread.
 
 ## [1.2.0]
 - MCP server for AI agents (`npm run mcp`): 15 tools to play and analyse the game (incl. Monte Carlo `evaluate_move`), lessons as resources, coaching prompts. Fair play: hidden cards are never revealed; seeds only in analysis mode.

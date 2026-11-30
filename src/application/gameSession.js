@@ -66,13 +66,24 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
   /** Coach mode: what you can see right now (call before your decision). */
   const positionNow = () => publicPosition(state, HUMAN, roundTricks(history, state.round));
 
-  /** Coach mode: send a decision you just made for review (from the position before it). */
+  /** Coach mode: send a decision you just made for review (from the position before it).
+   *  When a review arrives, earlier failed ones of this deal are sent again (the coach is back). */
   function review(entry) {
     const deal = dealNo;
     entry.status = 'loading';
+    entry.busy = false;
     coach.review(entry.position, entry.decision).then(
-      (r) => { if (alive && deal === dealNo) { entry.status = 'ready'; entry.review = r; presenter.render(); } },
-      (e) => { if (alive && deal === dealNo) { entry.status = 'offline'; entry.error = String((e && e.message) || e); presenter.render(); } },
+      (r) => {
+        if (!alive || deal !== dealNo) return;
+        entry.status = 'ready'; entry.review = r; entry.error = undefined;
+        for (const e of reviews) if (e.status === 'offline') review(e);
+        presenter.render();
+      },
+      (e) => {
+        if (!alive || deal !== dealNo) return;
+        entry.status = 'offline'; entry.busy = !!(e && e.busy); entry.error = String((e && e.message) || e);
+        presenter.render();
+      },
     );
   }
 
@@ -199,8 +210,9 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
         hints: { call: estimateTricks(h), maxBid: maxBid29(h), bestSuit: bestSuit29(h) },
         done: isLevelDone(state),
         stars: tableStars(state),
-        /** Coach mode only: the review of your last decision, how many are still coming, any
-         *  offline error, and at the end of a deal the coach's summary of it. */
+        /** Coach mode only: the review of your last decision, how many are still coming, whether
+         *  the last one failed (offline or busy), how many failed, and at the end of a deal the
+         *  coach's summary of it. */
         coach: coach ? coachView() : null,
       };
     },
@@ -210,10 +222,13 @@ export function createGameSession({ level, rand, scheduler, presenter, narrator,
     const pub = (e) => ({ id: e.id, decision: e.decision, status: e.status, review: e.review, error: e.error });
     const last = reviews.length ? pub(reviews[reviews.length - 1]) : null;
     const done = reviews.filter((e) => e.status === 'ready');
+    const lastEntry = reviews[reviews.length - 1];
     return {
       last,
       pending: reviews.filter((e) => e.status === 'loading').length,
-      offline: reviews.some((e) => e.status === 'offline'),
+      offline: !!lastEntry && lastEntry.status === 'offline',
+      busy: !!lastEntry && lastEntry.status === 'offline' && lastEntry.busy,
+      failed: reviews.filter((e) => e.status === 'offline').length,
       summary: state.phase === 'summary' ? dealReview(done.map((e) => ({ decision: e.decision, review: e.review })), state) : null,
     };
   }
